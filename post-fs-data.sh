@@ -1,58 +1,38 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
-
-find_resetprop() {
-    for bin in "$(command -v resetprop 2>/dev/null)" /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /data/adb/magisk/resetprop /system/bin/resetprop; do
-        if [ -n "$bin" ] && [ -x "$bin" ]; then
-            echo "$bin"
-            return 0
-        fi
-    done
-    return 1
+umask 077
+# Always start from the current vendor file. Do not clone a previous module's bind mount.
+prepare_wifi() {
+    [ "$(getprop ro.product.device)" = b5q ] && [ "$(getprop ro.product.model)" = SM-F731B ] || return 1
+    build=$(getprop ro.build.fingerprint)
+    vendor=$(getprop ro.vendor.build.fingerprint)
+    [ -n "$build" ] && [ -n "$vendor" ] || return 1
+    [ "$(getprop ro.build.PDA)" = F731BXXS5EYI1 ] || return 1
+    [ "$build" = "$(sed -n '1p' "$MODDIR/build.id")" ] &&
+        [ "$vendor" = "$(sed -n '2p' "$MODDIR/build.id")" ] || return 1
+    target=/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini
+    [ -f "$target" ] && [ ! -L "$target" ] || return 1
+    awk -v path="$target" '$2==path {found=1} END {exit found}' /proc/mounts || return 1
+    output="$MODDIR/wifi.ini"
+    # Keep stock channel eligibility, DFS and peer limits. Only adjust STA preferences.
+    awk '
+        /^[[:space:]]*(gVhtChannelWidth|gStaPrefer80MHzOver160MHz)[[:space:]]*=/ { next }
+        /^[[:space:]]*END[[:space:]]*$/ {
+            ends++
+            print "gVhtChannelWidth=3"
+            print "gStaPrefer80MHzOver160MHz=0"
+        }
+        { print }
+        END { if (ends != 1) exit 1 }
+    ' "$target" > "$output.tmp" || return 1
+    mv -f "$output.tmp" "$output" && chmod 0644 "$output" || return 1
+    chcon --reference="$target" "$output" 2>/dev/null ||
+        chcon u:object_r:vendor_configs_file:s0 "$output" || return 1
+    mount -o bind "$output" "$target"
 }
-
-if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.txt" ]; then
-    INI_TARGET=$(head -n 1 "$MODDIR/files/ini_target.txt")
-    if [ -n "$INI_TARGET" ] && [ -f "$INI_TARGET" ]; then
-        chmod 0644 "$MODDIR/files/WCNSS_qcom_cfg.ini"
-        chcon --reference="$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" 2>/dev/null || \
-            chcon u:object_r:vendor_configs_file:s0 "$MODDIR/files/WCNSS_qcom_cfg.ini" 2>/dev/null
-        mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
-    fi
+if prepare_wifi; then
+    echo "sta=vendor+width-preference" > "$MODDIR/boot.log"
+else
+    echo "sta=unchanged (device, firmware, existing mount or INI check)" > "$MODDIR/boot.log"
 fi
-
-if [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
-    chown 0:2000 "$MODDIR/files/hostapd"
-    chmod 0755 "$MODDIR/files/hostapd"
-    chcon --reference=/vendor/bin/hw/hostapd "$MODDIR/files/hostapd" 2>/dev/null || \
-        chcon u:object_r:hal_wifi_hostapd_default_exec:s0 "$MODDIR/files/hostapd" 2>/dev/null
-    mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
-fi
-
-if [ -f "$MODDIR/files/SoftapOverlay.apk" ] && [ -f "$MODDIR/files/overlay_target.txt" ]; then
-    OVL_TARGET=$(head -n 1 "$MODDIR/files/overlay_target.txt")
-    if [ -n "$OVL_TARGET" ] && [ -f "$OVL_TARGET" ]; then
-        chmod 0644 "$MODDIR/files/SoftapOverlay.apk"
-        chcon --reference="$OVL_TARGET" "$MODDIR/files/SoftapOverlay.apk" 2>/dev/null || \
-            chcon u:object_r:system_file:s0 "$MODDIR/files/SoftapOverlay.apk" 2>/dev/null
-        mount -o bind "$MODDIR/files/SoftapOverlay.apk" "$OVL_TARGET"
-        if [ ! -f "$MODDIR/.idmap_refreshed" ]; then
-            rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
-            touch "$MODDIR/.idmap_refreshed"
-        fi
-    fi
-fi
-
-if [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /system/framework/semwifi-service.jar ]; then
-    chmod 0644 "$MODDIR/files/semwifi-service.jar"
-    chcon --reference=/system/framework/semwifi-service.jar "$MODDIR/files/semwifi-service.jar" 2>/dev/null || \
-        chcon u:object_r:system_file:s0 "$MODDIR/files/semwifi-service.jar" 2>/dev/null
-    mount -o bind "$MODDIR/files/semwifi-service.jar" /system/framework/semwifi-service.jar
-fi
-
-RP=$(find_resetprop)
-if [ -n "$RP" ]; then
-    "$RP" -n vendor.wifiap.debug.maxclient 32
-    "$RP" -n vendor.wifiap.defaultmaxclient 32
-    "$RP" -n vendor.wifiap.maxclient 32
-fi
+exit 0
