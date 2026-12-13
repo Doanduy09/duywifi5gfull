@@ -1,0 +1,6 @@
+id=duywifi5gfull
+name=DuyWiFi5GFull
+version=v1.0.0
+versionCode=100
+author=Doanduy09
+description=Universal Samsung root module: Wi-Fi 160MHz (2401/2402 Mbps), Hotspot full clients (32+), 5G NR+LTE_CA always-unlocked, and Kernel TCP BBRv3/BBR + FQ + Dynamic RPS tuning.
