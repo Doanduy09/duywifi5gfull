@@ -427,6 +427,9 @@ ALLOWED_S1=""
     echo "device=$(getprop ro.product.model) ($(getprop ro.product.device)) slots=$SLOTS mem_kb=$MEM_KB cfg_cc=$WIFI_COUNTRY psm_cfg=$FULL_5G_NO_PSM"
     echo "maxclient=debug:$(getprop vendor.wifiap.debug.maxclient)|default:$(getprop vendor.wifiap.defaultmaxclient)|sec:$(settings get secure wifi_ap_chip_maxclient)"
     echo "mounts=$(mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service')"
+    if [ -s "$MODDIR/mount_skip.log" ]; then
+        echo "mount_skip=$(tr '\n' ';' < "$MODDIR/mount_skip.log")"
+    fi
     echo "tcp=cc:$(cat /proc/sys/net/ipv4/tcp_congestion_control)|qdisc:$(cat /proc/sys/net/core/default_qdisc)|rmem:$(cat /proc/sys/net/ipv4/tcp_rmem)|wmem:$(cat /proc/sys/net/ipv4/tcp_wmem)|rmem_max:$(cat /proc/sys/net/core/rmem_max)|rps:$RPS_MASK"
     echo "5g=psm:$(settings get global psm_5G_mode)|s0:$ALLOWED_S0|s1:$ALLOWED_S1"
     echo "wifi_cc=prev:$prev_cc|drv_before:$drv_before|drv_after:$(dumpsys wifi 2>/dev/null | grep -m1 'mDriverCountryCode:')|now:$(cmd wifi get-country-code 2>/dev/null)"

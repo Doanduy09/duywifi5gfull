@@ -1,10 +1,15 @@
 # Changelog
 
+## v1.4.2
+- **Critical**: Restore AOSP bool name `config_wifiSofapClientForceDisconnectSupported` (=`true`). The v1.4.1 “Softap” rename did not match WifiResources, so the overlay bool was a no-op; `false` would also disable max-client force-disconnect.
+- **Critical**: Dirty-update SHA stamp no longer records the *patched* binary hash as stock. Stock vs patch allowlists are split; poisoned stamps recover from live stock on next boot. Fixes silent hostapd/semwifi unmount after OTA flash on Flip5.
+- **Diagnostics**: Mount skips go to persistent `mount_skip.log` (survives `module.log` rewrite); Action shows driver country code.
+- **RRO fallback**: Stage both `product/overlay` and `system/product/overlay` for split `/product` partitions.
+
 ## v1.4.1
-- **Fix boot mount miss for `hostapd` / `semwifi-service.jar`**: Install now stamps the verified stock SHA256; `post-fs-data.sh` remounts using that stamp (plus full allowlist fallback for older installs). Prevents silent “staged but not mounted” after reboot on alternate Flip5 firmwares.
-- **Fix Softap overlay typo**: `config_wifiSoftapClientForceDisconnectSupported` (was missing `t`) so the RRO bool actually applies.
+- **Fix boot mount miss for `hostapd` / `semwifi-service.jar`**: Install now stamps the verified stock SHA256; `post-fs-data.sh` remounts using that stamp (plus stock allowlist fallback).
 - **Safer TCP snapshot**: `.orig_settings` records live sysctls as-is (no forced `cubic` rewrite when BBR is already active).
-- **Config**: keep `WIFI_COUNTRY=US`/`DE` for full STA/Hotspot TX power; add `IGNORE_CAC` toggle; `action.sh` now reports hostapd/semwifi mount health.
+- **Config**: keep `WIFI_COUNTRY=US`/`DE` for full STA/Hotspot TX power; add `IGNORE_CAC` toggle; `action.sh` reports hostapd/semwifi mount health.
 
 ## v1.4.0
 - **Expanded Multi-Device & Multi-SoC Support**:

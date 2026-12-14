@@ -60,17 +60,32 @@ if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.t
     fi
 fi
 
-# 2. Boot-time stock SHA256 guard for b5q hostapd (install stamp preferred; allowlist only if stamp missing)
+is_b5q_hostapd_stock() {
+    case "$1" in
+        88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa|\
+        c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+is_b5q_semwifi_stock() {
+    case "$1" in
+        1ddd9180a94952de30094b62089643eee086841fcc680c91fef0e08c27dae2e2) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Persistent skip log (module.log is rewritten after boot_completed)
+: > "$MODDIR/mount_skip.log" 2>/dev/null
+
+# 2. Boot-time stock SHA256 guard for b5q hostapd (stamp preferred; stock allowlist fallback)
 if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
     STOCK_H=$(file_sha256 /vendor/bin/hw/hostapd)
     EXPECT_H=$(head -n 1 "$MODDIR/files/hostapd.stock_sha256" 2>/dev/null)
     HOSTAPD_OK=0
-    if [ -n "$EXPECT_H" ]; then
-        [ "$STOCK_H" = "$EXPECT_H" ] && HOSTAPD_OK=1
-    elif [ "$STOCK_H" = "88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa" ] || \
-         [ "$STOCK_H" = "950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706" ] || \
-         [ "$STOCK_H" = "c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574" ] || \
-         [ "$STOCK_H" = "55e4b60282c86a6898108d42c3b57c99c17188aa786d91c8e37825ae4ac56698" ]; then
+    if [ -n "$EXPECT_H" ] && is_b5q_hostapd_stock "$EXPECT_H" && [ "$STOCK_H" = "$EXPECT_H" ]; then
+        HOSTAPD_OK=1
+    elif is_b5q_hostapd_stock "$STOCK_H"; then
+        # Stamp missing/poisoned (dirty update wrote patch hash) — recover from live stock
         HOSTAPD_OK=1
         printf '%s\n' "$STOCK_H" > "$MODDIR/files/hostapd.stock_sha256"
     fi
@@ -80,7 +95,7 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/h
         apply_ctx /vendor/bin/hw/hostapd "$MODDIR/files/hostapd" "u:object_r:hal_wifi_hostapd_default_exec:s0"
         is_mounted /vendor/bin/hw/hostapd || mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
     else
-        echo "hostapd_skip sha=$STOCK_H expect=${EXPECT_H:-none}" >> "$MODDIR/module.log" 2>/dev/null
+        echo "hostapd_skip sha=$STOCK_H expect=${EXPECT_H:-none}" >> "$MODDIR/mount_skip.log" 2>/dev/null
     fi
 fi
 
@@ -102,15 +117,14 @@ if [ -f "$MODDIR/files/SoftapOverlay.apk" ] && [ -f "$MODDIR/files/overlay_targe
     fi
 fi
 
-# 4. Boot-time stock SHA256 guard for b5q semwifi-service.jar (install stamp preferred)
+# 4. Boot-time stock SHA256 guard for b5q semwifi-service.jar
 if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /system/framework/semwifi-service.jar ]; then
     STOCK_J=$(file_sha256 /system/framework/semwifi-service.jar)
     EXPECT_J=$(head -n 1 "$MODDIR/files/semwifi-service.stock_sha256" 2>/dev/null)
     JAR_OK=0
-    if [ -n "$EXPECT_J" ]; then
-        [ "$STOCK_J" = "$EXPECT_J" ] && JAR_OK=1
-    elif [ "$STOCK_J" = "1ddd9180a94952de30094b62089643eee086841fcc680c91fef0e08c27dae2e2" ] || \
-         [ "$STOCK_J" = "b680cf8afb85f87ccd6089d96f5d654d28a0d81e4a95ffa53770a9e1554396b5" ]; then
+    if [ -n "$EXPECT_J" ] && is_b5q_semwifi_stock "$EXPECT_J" && [ "$STOCK_J" = "$EXPECT_J" ]; then
+        JAR_OK=1
+    elif is_b5q_semwifi_stock "$STOCK_J"; then
         JAR_OK=1
         printf '%s\n' "$STOCK_J" > "$MODDIR/files/semwifi-service.stock_sha256"
     fi
@@ -123,17 +137,22 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /sys
             fi
         fi
     else
-        echo "semwifi_skip sha=$STOCK_J expect=${EXPECT_J:-none}" >> "$MODDIR/module.log" 2>/dev/null
+        echo "semwifi_skip sha=$STOCK_J expect=${EXPECT_J:-none}" >> "$MODDIR/mount_skip.log" 2>/dev/null
     fi
 fi
 
-if [ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ]; then
-    chmod 0644 "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk"
-    chcon u:object_r:system_file:s0 "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" 2>/dev/null
-    if [ "$CACHE_DIRTY" = "1" ]; then
-        rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
+for duy_ovl in \
+    "$MODDIR/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" \
+    "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk"
+do
+    if [ -f "$duy_ovl" ]; then
+        chmod 0644 "$duy_ovl"
+        chcon u:object_r:system_file:s0 "$duy_ovl" 2>/dev/null
+        if [ "$CACHE_DIRTY" = "1" ]; then
+            rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
+        fi
     fi
-fi
+done
 
 if [ "$CACHE_DIRTY" = "1" ] && [ -n "$VER_CODE" ]; then
     printf '%s\n' "$VER_CODE" > "$MODDIR/.cache_ver" 2>/dev/null

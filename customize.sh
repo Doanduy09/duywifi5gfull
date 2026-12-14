@@ -131,7 +131,9 @@ if [ "$WIFI_RES_OK" = "1" ] && [ -f "$MODPATH/common/SoftapOverlay.apk" ]; then
         printf '%s\n' "$OVL_TARGET" > "$MODPATH/files/overlay_target.txt"
         ui_print "- Staged SoftapOverlay (32+ UI/HAL clients) for $OVL_TARGET"
     else
-        mkdir -p "$MODPATH/system/product/overlay/DuySoftapOverlay"
+        # Magisk maps module product/ -> /product and system/product/ -> /system/product
+        mkdir -p "$MODPATH/product/overlay/DuySoftapOverlay" "$MODPATH/system/product/overlay/DuySoftapOverlay"
+        cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk"
         cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk"
         ui_print "- Staged universal RRO fallback: /product/overlay/DuySoftapOverlay"
     fi
@@ -139,13 +141,69 @@ else
     ui_print "- Target WifiResources not detected; relying on props/config"
 fi
 
-# 3. Verified device-specific binary patches (SHA256-guarded at install; boot remount uses stamped stock hash)
+# 3. Verified device-specific binary patches (SHA256-guarded)
+# Stock hashes = real ROM binaries. Patch hashes = our shipped files (seen during dirty update
+# while old bind-mounts are still live). Never stamp a patch hash as "stock".
+is_b5q_hostapd_stock() {
+    case "$1" in
+        88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa|\
+        c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+is_b5q_hostapd_patch() {
+    case "$1" in
+        55e4b60282c86a6898108d42c3b57c99c17188aa786d91c8e37825ae4ac56698|\
+        950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+is_b5q_semwifi_stock() {
+    case "$1" in
+        1ddd9180a94952de30094b62089643eee086841fcc680c91fef0e08c27dae2e2) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+is_b5q_semwifi_patch() {
+    case "$1" in
+        b680cf8afb85f87ccd6089d96f5d654d28a0d81e4a95ffa53770a9e1554396b5) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+stamp_stock_hash() {
+    # $1=dest stamp file, $2=current hash, $3=old stamp path, $4=kind (hostapd|semwifi)
+    local dest="$1" cur="$2" old="$3" kind="$4" prev=""
+    if [ "$kind" = "hostapd" ] && is_b5q_hostapd_stock "$cur"; then
+        printf '%s\n' "$cur" > "$dest"
+        return 0
+    fi
+    if [ "$kind" = "semwifi" ] && is_b5q_semwifi_stock "$cur"; then
+        printf '%s\n' "$cur" > "$dest"
+        return 0
+    fi
+    # Dirty update: live path is our patch — reuse previous real stock stamp if valid
+    prev=$(head -n 1 "$old" 2>/dev/null)
+    if [ "$kind" = "hostapd" ] && is_b5q_hostapd_stock "$prev"; then
+        printf '%s\n' "$prev" > "$dest"
+        return 0
+    fi
+    if [ "$kind" = "semwifi" ] && is_b5q_semwifi_stock "$prev"; then
+        printf '%s\n' "$prev" > "$dest"
+        return 0
+    fi
+    # No trustworthy stock stamp: omit file so post-fs-data falls back to stock allowlist
+    rm -f "$dest" 2>/dev/null
+    return 0
+}
+
+OLD_MOD="/data/adb/modules/duywifi5gfull"
 if [ -d "$MODPATH/devices/$DEV" ]; then
     if [ -f "$MODPATH/devices/$DEV/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
         CUR_H=$(sha256sum /vendor/bin/hw/hostapd 2>/dev/null | awk '{print $1}')
-        if [ "$DEV" = "b5q" ] && { [ "$CUR_H" = "88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa" ] || [ "$CUR_H" = "950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706" ] || [ "$CUR_H" = "c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574" ] || [ "$CUR_H" = "55e4b60282c86a6898108d42c3b57c99c17188aa786d91c8e37825ae4ac56698" ]; }; then
+        if [ "$DEV" = "b5q" ] && { is_b5q_hostapd_stock "$CUR_H" || is_b5q_hostapd_patch "$CUR_H"; }; then
             cp -f "$MODPATH/devices/$DEV/hostapd" "$MODPATH/files/hostapd"
-            printf '%s\n' "$CUR_H" > "$MODPATH/files/hostapd.stock_sha256"
+            stamp_stock_hash "$MODPATH/files/hostapd.stock_sha256" "$CUR_H" \
+                "$OLD_MOD/files/hostapd.stock_sha256" hostapd
             ui_print "- Verified & staged 160MHz Hotspot hostapd patch for $DEV"
         else
             ui_print "! Hostapd checksum mismatch ($CUR_H); skipping binary patch for safety"
@@ -154,9 +212,10 @@ if [ -d "$MODPATH/devices/$DEV" ]; then
 
     if [ -f "$MODPATH/devices/$DEV/semwifi-service.jar" ] && [ -f /system/framework/semwifi-service.jar ]; then
         CUR_J=$(sha256sum /system/framework/semwifi-service.jar 2>/dev/null | awk '{print $1}')
-        if [ "$DEV" = "b5q" ] && { [ "$CUR_J" = "1ddd9180a94952de30094b62089643eee086841fcc680c91fef0e08c27dae2e2" ] || [ "$CUR_J" = "b680cf8afb85f87ccd6089d96f5d654d28a0d81e4a95ffa53770a9e1554396b5" ]; }; then
+        if [ "$DEV" = "b5q" ] && { is_b5q_semwifi_stock "$CUR_J" || is_b5q_semwifi_patch "$CUR_J"; }; then
             cp -f "$MODPATH/devices/$DEV/semwifi-service.jar" "$MODPATH/files/semwifi-service.jar"
-            printf '%s\n' "$CUR_J" > "$MODPATH/files/semwifi-service.stock_sha256"
+            stamp_stock_hash "$MODPATH/files/semwifi-service.stock_sha256" "$CUR_J" \
+                "$OLD_MOD/files/semwifi-service.stock_sha256" semwifi
             ui_print "- Verified & staged 32-client semwifi-service.jar patch for $DEV"
         else
             ui_print "! semwifi-service.jar checksum mismatch ($CUR_J); skipping JAR patch for safety"
@@ -165,7 +224,6 @@ if [ -d "$MODPATH/devices/$DEV" ]; then
 fi
 
 # Merge existing user settings into new config.conf template (keeps new options & comments)
-OLD_MOD="/data/adb/modules/duywifi5gfull"
 if [ -f "$OLD_MOD/config.conf" ]; then
     for cfg_k in WIFI_COUNTRY FULL_5G_NO_PSM NET_TUNING RPS_TUNE IGNORE_CAC; do
         cfg_v=$(grep -m1 "^[[:space:]]*${cfg_k}=" "$OLD_MOD/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')

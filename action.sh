@@ -16,23 +16,30 @@ CODE=$(getprop ro.product.device)
 echo "Device   : $DEV ($CODE) | Module: $VER"
 
 MNTS=$(mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service' | wc -l)
-[ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ] && MNTS=$((MNTS + 1))
+if [ -f "$MODDIR/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ] || \
+   [ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ]; then
+    MNTS=$((MNTS + 1))
+fi
 echo "Mounts   : $MNTS active"
 if [ -f "$MODDIR/files/hostapd" ]; then
     if mount | grep -q ' /vendor/bin/hw/hostapd '; then
         echo "hostapd  : bind-mounted OK"
     else
-        echo "hostapd  : staged but NOT mounted (check module.log hostapd_skip / ROM OTA SHA)"
+        echo "hostapd  : staged but NOT mounted (see mount_skip.log / ROM OTA SHA)"
+        [ -f "$MODDIR/mount_skip.log" ] && grep hostapd_skip "$MODDIR/mount_skip.log" 2>/dev/null
     fi
 fi
 if [ -f "$MODDIR/files/semwifi-service.jar" ]; then
     if mount | grep -q 'semwifi-service.jar'; then
         echo "semwifi  : bind-mounted OK"
     else
-        echo "semwifi  : staged but NOT mounted (check module.log semwifi_skip / ROM OTA SHA)"
+        echo "semwifi  : staged but NOT mounted (see mount_skip.log / ROM OTA SHA)"
+        [ -f "$MODDIR/mount_skip.log" ] && grep semwifi_skip "$MODDIR/mount_skip.log" 2>/dev/null
     fi
 fi
-echo "Country  : cfg=$(grep -m1 '^[[:space:]]*WIFI_COUNTRY=' "$MODDIR/config.conf" 2>/dev/null | cut -d= -f2 | tr -d ' \"') live=$(cmd wifi get-country-code 2>/dev/null)"
+CFG_CC=$(grep -m1 '^[[:space:]]*WIFI_COUNTRY=' "$MODDIR/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')
+echo "Country  : cfg=${CFG_CC:-?} live=$(cmd wifi get-country-code 2>/dev/null)"
+echo "DriverCC : $(dumpsys wifi 2>/dev/null | grep -m1 'mDriverCountryCode:')"
 
 PIDF="/dev/.duywifi5gfull_netmon.pid"
 WPID=$(cat "$PIDF" 2>/dev/null)

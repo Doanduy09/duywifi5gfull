@@ -1,7 +1,7 @@
 id=duywifi5gfull
 name=DuyWiFi5GFull
-version=v1.4.1
-versionCode=141
+version=v1.4.2
+versionCode=142
 author=Doanduy09
 description=Multi-device Samsung/Android root module (KernelSU/APatch/Magisk): Wi-Fi 160MHz (2401/2402 Mbps), Hotspot 32-client RRO + HAL/prop unlock, Qualcomm/Exynos/MediaTek adaptive RPS + BBRv3/FQ + 5G No-PSM + OTA.
 updateJson=https://raw.githubusercontent.com/Doanduy09/duywifi5gfull/main/update.json
