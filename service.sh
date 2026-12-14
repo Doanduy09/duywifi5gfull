@@ -259,6 +259,17 @@ RPS_MASK=$(compute_rps_mask)
 [ -z "$RPS_MASK" ] && RPS_MASK="06"
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
 
+# Kill any stale watcher BEFORE changing Wi-Fi / Country Code so old config never fights back
+if [ -f "$PIDFILE" ]; then
+    OLD_PID=$(cat "$PIDFILE" 2>/dev/null)
+    if [ -n "$OLD_PID" ] && [ -r "/proc/$OLD_PID/cmdline" ] && grep -q "service.sh" "/proc/$OLD_PID/cmdline" 2>/dev/null; then
+        kill "$OLD_PID" 2>/dev/null
+        pkill -P "$OLD_PID" 2>/dev/null
+    fi
+    rm -f "$PIDFILE" 2>/dev/null
+fi
+rm -f "$MODDIR/.netmon.pid" 2>/dev/null
+
 # 4. Unlock Wi-Fi 160MHz via Country Code (or clear forced override if WIFI_COUNTRY=AUTO)
 CC_MARKER="/dev/.duywifi5gfull_cc_forced"
 wifi_on=$(settings get global wifi_on 2>/dev/null)
@@ -313,15 +324,6 @@ fi
 
 # 5. Re-apply now, then launch detached watcher using RAM PID & cmdline guard
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
-if [ -f "$PIDFILE" ]; then
-    OLD_PID=$(cat "$PIDFILE" 2>/dev/null)
-    if [ -n "$OLD_PID" ] && [ -r "/proc/$OLD_PID/cmdline" ] && grep -q "service.sh" "/proc/$OLD_PID/cmdline" 2>/dev/null; then
-        pkill -P "$OLD_PID" 2>/dev/null
-        kill "$OLD_PID" 2>/dev/null
-    fi
-    rm -f "$PIDFILE" 2>/dev/null
-fi
-rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 
 WATCH_DELAY=20
 [ "$1" = "--apply" ] && WATCH_DELAY=0

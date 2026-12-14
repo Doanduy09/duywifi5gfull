@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.3.1
+- **Fix Live Country Code Switch Race**: Stop old `--watch` daemon before applying `config.conf` country changes during `action.sh` / `service.sh --apply`, preventing the old cached `WIFI_COUNTRY` from overwriting a new `DE`/`AUTO` choice on Wi-Fi re-enable.
+
 ## v1.3.0
 - **KernelSU / APatch `action.sh`**: Added one-tap **Action** button support inside the root manager to apply `config.conf` edits live without rebooting and view live Wi-Fi / Hotspot / 5G / TCP / RPS telemetry.
 - **Smart `config.conf` OTA Merge**: Preserves user key values (`WIFI_COUNTRY`, `FULL_5G_NO_PSM`, `NET_TUNING`, `RPS_TUNE`) across updates without overwriting new config options/comments.
