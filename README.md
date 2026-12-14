@@ -1,6 +1,6 @@
 # DuyWiFi5GFull
 
-Universal Samsung Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu toàn diện **Wi-Fi 160 MHz (2401/2402 Mbps)**, **Hotspot 32+ thiết bị**, và **5G Full Bandwidth (NR + LTE-CA + TCP BBRv3/BBR + FQ + Dynamic RPS)**.
+Samsung Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu **Wi-Fi 160 MHz (2401/2402 Mbps)**, **Hotspot 32 thiết bị (UI/HAL)**, **5G NR + LTE-CA + TCP BBRv3/BBR + FQ + LITTLE-core RPS**, hỗ trợ **cập nhật OTA trực tiếp qua `updateJson`**.
 
 ## Tính năng chính
 
@@ -37,7 +37,10 @@ Universal Samsung Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) t
 powershell -ExecutionPolicy Bypass -File tools/build_module.ps1
 ```
 
-File flash sinh ra tại `dist/duywifi5gfull.zip`. Cài trực tiếp qua **KernelSU / APatch / Magisk Manager** rồi khởi động lại máy. Kiểm tra log sau boot tại `/data/adb/modules/duywifi5gfull/module.log`.
+File flash sinh ra tại `dist/duywifi5gfull.zip`. Cài trực tiếp qua **KernelSU / KernelSU Next / APatch / Magisk Manager** rồi khởi động lại máy. Kiểm tra log sau boot tại `/data/adb/modules/duywifi5gfull/module.log`.
+
+- **Cập nhật OTA trong app Root**: Module đã gắn `updateJson` trỏ tới `https://raw.githubusercontent.com/Doanduy09/duywifi5gfull/main/update.json`. Khi có bản mới trên GitHub Releases, KernelSU / APatch / Magisk sẽ tự báo nút **Update** để anh nâng cấp trực tiếp, đồng thời tự giữ lại `config.conf`.
+- **Tùy chỉnh nhanh (`config.conf`)**: Hỗ trợ `WIFI_COUNTRY` (`US` / `DE` / `AUTO`), `FULL_5G_NO_PSM` (`1`/`0`), `NET_TUNING` (`1`/`0`), `RPS_TUNE` (`1`/`0`).
 
 ## Cơ chế an toàn đa thiết bị
 

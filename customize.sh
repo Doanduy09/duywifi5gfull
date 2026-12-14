@@ -2,7 +2,7 @@
 SKIPUNZIP=0
 
 ui_print "=========================================="
-ui_print "   DuyWiFi5GFull - Universal Samsung"
+ui_print "   DuyWiFi5GFull - Samsung Optimizer"
 ui_print "=========================================="
 
 mkdir -p "$MODPATH/files"
@@ -32,18 +32,19 @@ done
 if [ -n "$INI_SRC" ]; then
     ui_print "- Found Qualcomm Wi-Fi INI: $INI_SRC"
     cp -f "$INI_SRC" "$MODPATH/files/WCNSS_qcom_cfg.ini"
+    sed -i 's/\r$//' "$MODPATH/files/WCNSS_qcom_cfg.ini"
     printf '%s\n' "$INI_SRC" > "$MODPATH/files/ini_target.txt"
 
     # Never downgrade newer Wi-Fi 7 / high-peer stock caps if ROM INI already exceeds target
-    CUR_W=$(awk -F= '/^gVhtChannelWidth=/{print $2; exit}' "$MODPATH/files/WCNSS_qcom_cfg.ini" 2>/dev/null)
+    CUR_W=$(awk -F= '/^[ \t]*gVhtChannelWidth[ \t]*=/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$MODPATH/files/WCNSS_qcom_cfg.ini" 2>/dev/null)
     TARGET_W=3
     [ -n "$CUR_W" ] && [ "$CUR_W" -gt 3 ] 2>/dev/null && TARGET_W="$CUR_W"
 
-    CUR_P=$(awk -F= '/^gSoftApMaxPeers=/{print $2; exit}' "$MODPATH/files/WCNSS_qcom_cfg.ini" 2>/dev/null)
+    CUR_P=$(awk -F= '/^[ \t]*gSoftApMaxPeers[ \t]*=/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$MODPATH/files/WCNSS_qcom_cfg.ini" 2>/dev/null)
     TARGET_P=16
     [ -n "$CUR_P" ] && [ "$CUR_P" -gt 16 ] 2>/dev/null && TARGET_P="$CUR_P"
 
-    # Strip existing keys cleanly (first-match-wins in qcacld) and insert before END
+    # Strip existing keys cleanly (handles whitespace around '=') and insert before END
     for k in \
         gVhtChannelWidth \
         gStaPrefer80MHzOver160MHz \
@@ -56,12 +57,12 @@ if [ -n "$INI_SRC" ]; then
         g_sta_sap_scc_on_dfs_chan \
         gSoftApMaxPeers
     do
-        sed -i "/^${k}=/d" "$MODPATH/files/WCNSS_qcom_cfg.ini"
+        sed -i "/^[ \t]*${k}[ \t]*=/d" "$MODPATH/files/WCNSS_qcom_cfg.ini"
     done
 
     TUNED_KEYS="gVhtChannelWidth=${TARGET_W}\ngStaPrefer80MHzOver160MHz=0\ngEnableDFSMasterCap=1\ngEnableSAPManadatoryChanList=0\ngindoor_channel_support=1\ng_mark_sap_indoor_as_disable=0\ngSapAllowAllChannel=1\ngIgnoreCAC=1\ng_sta_sap_scc_on_dfs_chan=2\ngSoftApMaxPeers=${TARGET_P}"
-    if grep -q '^END$' "$MODPATH/files/WCNSS_qcom_cfg.ini"; then
-        awk -v ins="$TUNED_KEYS" '/^END$/{ gsub(/\\n/, "\n", ins); print ins } { print }' \
+    if grep -q '^[[:space:]]*END[[:space:]]*$' "$MODPATH/files/WCNSS_qcom_cfg.ini"; then
+        awk -v ins="$TUNED_KEYS" '/^[ \t]*END[ \t]*$/{ gsub(/\\n/, "\n", ins); print ins } { print }' \
             "$MODPATH/files/WCNSS_qcom_cfg.ini" > "$MODPATH/files/WCNSS_qcom_cfg.ini.tmp" && \
             mv "$MODPATH/files/WCNSS_qcom_cfg.ini.tmp" "$MODPATH/files/WCNSS_qcom_cfg.ini"
     else
@@ -72,7 +73,7 @@ else
     ui_print "- Non-Qualcomm or no WCNSS_qcom_cfg.ini detected; skipping INI step"
 fi
 
-# 2. Safe SoftapOverlay RRO (only stage if target overlay + WifiResources exist)
+# 2. Safe SoftapOverlay RRO (check target overlay + com.android.wifi.resources when pm is running)
 OVL_TARGET=""
 for ovl in \
     /product/overlay/SoftapOverlay/SoftapOverlay.apk \
@@ -84,15 +85,22 @@ do
     fi
 done
 
-if [ -n "$OVL_TARGET" ] && [ -f "$MODPATH/common/SoftapOverlay.apk" ]; then
-    cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/files/SoftapOverlay.apk"
-    printf '%s\n' "$OVL_TARGET" > "$MODPATH/files/overlay_target.txt"
-    ui_print "- Staged SoftapOverlay (32+ clients) for $OVL_TARGET"
-else
-    ui_print "- Target SoftapOverlay.apk not found on ROM; relying on props/config"
+WIFI_RES_OK=1
+if command -v pm >/dev/null 2>&1; then
+    if ! pm list packages 2>/dev/null | grep -q 'com\.android\.wifi\.resources'; then
+        WIFI_RES_OK=0
+    fi
 fi
 
-# 3. Verified device-specific binary patches (SHA256-guarded so incompatible models NEVER break!)
+if [ "$WIFI_RES_OK" = "1" ] && [ -n "$OVL_TARGET" ] && [ -f "$MODPATH/common/SoftapOverlay.apk" ]; then
+    cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/files/SoftapOverlay.apk"
+    printf '%s\n' "$OVL_TARGET" > "$MODPATH/files/overlay_target.txt"
+    ui_print "- Staged SoftapOverlay (32+ UI/HAL clients) for $OVL_TARGET"
+else
+    ui_print "- Target SoftapOverlay / WifiResources not matched; relying on props/config"
+fi
+
+# 3. Verified device-specific binary patches (SHA256-guarded at install AND re-verified on every boot)
 if [ -d "$MODPATH/devices/$DEV" ]; then
     if [ -f "$MODPATH/devices/$DEV/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
         CUR_H=$(sha256sum /vendor/bin/hw/hostapd 2>/dev/null | awk '{print $1}')
