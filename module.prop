@@ -1,7 +1,7 @@
 id=duywifi5gfull
 name=DuyWiFi5GFull
-version=v1.3.1
-versionCode=131
+version=v1.3.2
+versionCode=132
 author=Doanduy09
 description=Samsung root module (KernelSU/APatch/Magisk): Wi-Fi 160MHz (2401/2402 Mbps), Hotspot 32-client UI/HAL unlock (firmware-safe), 5G NR+LTE_CA ready, BBRv3/FQ + LITTLE-core RPS + OTA updateJson.
 updateJson=https://raw.githubusercontent.com/Doanduy09/duywifi5gfull/main/update.json

@@ -104,7 +104,7 @@ fi
 if [ -d "$MODPATH/devices/$DEV" ]; then
     if [ -f "$MODPATH/devices/$DEV/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
         CUR_H=$(sha256sum /vendor/bin/hw/hostapd 2>/dev/null | awk '{print $1}')
-        if [ "$DEV" = "b5q" ] && { [ "$CUR_H" = "88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa" ] || [ "$CUR_H" = "950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706" ]; }; then
+        if [ "$DEV" = "b5q" ] && { [ "$CUR_H" = "88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa" ] || [ "$CUR_H" = "950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706" ] || [ "$CUR_H" = "c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574" ] || [ "$CUR_H" = "55e4b60282c86a6898108d42c3b57c99c17188aa786d91c8e37825ae4ac56698" ]; }; then
             cp -f "$MODPATH/devices/$DEV/hostapd" "$MODPATH/files/hostapd"
             ui_print "- Verified & staged 160MHz Hotspot hostapd patch for $DEV"
         else

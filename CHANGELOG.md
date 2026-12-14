@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.2
+- **Fix One UI Mobile Hotspot Startup Crash & Unlock UI 160 MHz (`b5q`)**:
+  - Narrowed `devices/b5q/hostapd` forced `chwidth=2` range from `5000..5900` to `5180..5649` (`CH 36-64` and `CH 100-128`), eliminating `160 MHz: HT40 channel band is not in 160 MHz band` crashes on UNII-3 (`5745+` / CH 149+).
+  - Added `devices/b5q/hostapd` codecave (`0x18cd44` -> `0x19c0e0`) redirecting Samsung One UI's hardcoded 5 GHz default (`band=2, channel=149`) to `channel=36, op_class=129, 160 MHz` (`5180 MHz`, up to `2402 Mbps`) for both Single-Band (`Ưu tiên 5 GHz`) and Dual-Band (`2,4 GHz và 5 GHz`) modes without breaking Bridged Dual-AP support in `SoftapOverlay`.
+  - Updated `customize.sh` SHA256 allowlist for smooth live OTA/dirty-flash upgrades.
+
 ## v1.3.1
 - **Fix Live Country Code Switch Race**: Stop old `--watch` daemon before applying `config.conf` country changes during `action.sh` / `service.sh --apply`, preventing the old cached `WIFI_COUNTRY` from overwriting a new `DE`/`AUTO` choice on Wi-Fi re-enable.
 
