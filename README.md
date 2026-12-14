@@ -11,7 +11,7 @@ Samsung & Android Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) t
    - Hỗ trợ bản vá `semwifi-service.jar` cho model đã kiểm chứng (`SM-F731B` / `b5q`, kiểm tra SHA256 nghiêm ngặt).
 
 2. **Wi-Fi STA & Hotspot 5 GHz 160 MHz (2401 / 2402 Mbps) + công suất phát**
-   - **Giữ `WIFI_COUNTRY=US` (mặc định) hoặc `DE`** trong [config.conf](config.conf) để đạt công suất TX / bảng kênh đầy đủ trên Samsung Qualcomm. `AUTO` giữ country stock/SIM (thường VN) có thể **hạ công suất 5 GHz** và giới hạn 160 MHz.
+   - **Giữ `WIFI_COUNTRY=US` (mặc định) hoặc `DE`** trong [config.conf](config.conf) để đạt công suất TX / bảng kênh đầy đủ trên Samsung Qualcomm. `AUTO` giữ country stock/SIM (thường VN) có thể **hạ công suất 5 GHz** và giới hạn 160 MHz. Bản **v1.4.2+** bắt buộc cho mount `hostapd`/`semwifi` sau dirty update và overlay SoftAP đúng AOSP.
    - `US` = max STA/Hotspot power + 5 GHz 160 MHz (CH 36–64 / 149–165). `DE` = EU (160 MHz CH 36–64 + 2.4 GHz CH 12–13, vẫn dùng bảng công suất EU mạnh). Đổi trong `config.conf` (giữ lại khi OTA).
    - Trên Samsung chạy **Qualcomm (`qcacld-3.0`)**, tự động nhân bản `WCNSS_qcom_cfg.ini` gốc của chính thiết bị lúc flash và chèn trước marker `END` (không hạ cấp các máy Wi-Fi 7 nếu INI gốc đã cao hơn):
      - `gVhtChannelWidth=3` (nếu gốc `< 3`), `gStaPrefer80MHzOver160MHz=0`
