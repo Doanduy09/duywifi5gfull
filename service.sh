@@ -81,14 +81,102 @@ apply_net_tuning() {
         for rps in \
             /sys/class/net/rmnet*/queues/rx-*/rps_cpus \
             /sys/class/net/v4-rmnet*/queues/rx-*/rps_cpus \
+            /sys/class/net/ccmni*/queues/rx-*/rps_cpus \
+            /sys/class/net/v4-ccmni*/queues/rx-*/rps_cpus \
             /sys/class/net/wlan*/queues/rx-*/rps_cpus \
             /sys/class/net/swlan*/queues/rx-*/rps_cpus \
             /sys/class/net/ap*/queues/rx-*/rps_cpus
         do
             [ -w "$rps" ] && echo "$rps_mask" > "$rps" 2>/dev/null
         done
+    elif [ "$RPS_TUNE" = "0" ]; then
+        for rps in \
+            /sys/class/net/rmnet*/queues/rx-*/rps_cpus \
+            /sys/class/net/v4-rmnet*/queues/rx-*/rps_cpus \
+            /sys/class/net/ccmni*/queues/rx-*/rps_cpus \
+            /sys/class/net/v4-ccmni*/queues/rx-*/rps_cpus \
+            /sys/class/net/wlan*/queues/rx-*/rps_cpus \
+            /sys/class/net/swlan*/queues/rx-*/rps_cpus \
+            /sys/class/net/ap*/queues/rx-*/rps_cpus
+        do
+            [ -w "$rps" ] && echo "00" > "$rps" 2>/dev/null
+        done
     fi
 }
+
+read_orig() {
+    grep -m1 "^${1}=" "$MODDIR/.orig_settings" 2>/dev/null | cut -d= -f2- | tr -d '\r\n'
+}
+
+snapshot_orig_net() {
+    local orig="$MODDIR/.orig_settings" cur_cc
+    grep -q '^ORIG_CC=' "$orig" 2>/dev/null && return 0
+    cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
+    if [ "$cur_cc" = "bbr3" ] || [ "$cur_cc" = "bbr" ]; then
+        {
+            printf 'ORIG_CC=cubic\n'
+            printf 'ORIG_QDISC=pfifo_fast\n'
+            printf 'ORIG_TFO=1\n'
+            printf 'ORIG_MTU=0\n'
+            printf 'ORIG_SSAI=1\n'
+        } >> "$orig" 2>/dev/null
+    else
+        {
+            printf 'ORIG_CC=%s\n' "${cur_cc:-cubic}"
+            printf 'ORIG_QDISC=%s\n' "$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
+            printf 'ORIG_RMEM_MAX=%s\n' "$(cat /proc/sys/net/core/rmem_max 2>/dev/null)"
+            printf 'ORIG_WMEM_MAX=%s\n' "$(cat /proc/sys/net/core/wmem_max 2>/dev/null)"
+            printf 'ORIG_RMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
+            printf 'ORIG_WMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_wmem 2>/dev/null)"
+            printf 'ORIG_BACKLOG=%s\n' "$(cat /proc/sys/net/core/netdev_max_backlog 2>/dev/null)"
+            printf 'ORIG_NOTSENT=%s\n' "$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)"
+            printf 'ORIG_TFO=%s\n' "$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)"
+            printf 'ORIG_WS=%s\n' "$(cat /proc/sys/net/ipv4/tcp_window_scaling 2>/dev/null)"
+            printf 'ORIG_MTU=%s\n' "$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null)"
+            printf 'ORIG_SSAI=%s\n' "$(cat /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null)"
+        } >> "$orig" 2>/dev/null
+    fi
+}
+
+restore_net_tuning() {
+    local v rps
+    [ -f "$MODDIR/.orig_settings" ] || return 0
+    for pair in \
+        "ORIG_CC:/proc/sys/net/ipv4/tcp_congestion_control" \
+        "ORIG_QDISC:/proc/sys/net/core/default_qdisc" \
+        "ORIG_RMEM_MAX:/proc/sys/net/core/rmem_max" \
+        "ORIG_WMEM_MAX:/proc/sys/net/core/wmem_max" \
+        "ORIG_RMEM:/proc/sys/net/ipv4/tcp_rmem" \
+        "ORIG_WMEM:/proc/sys/net/ipv4/tcp_wmem" \
+        "ORIG_BACKLOG:/proc/sys/net/core/netdev_max_backlog" \
+        "ORIG_NOTSENT:/proc/sys/net/ipv4/tcp_notsent_lowat" \
+        "ORIG_TFO:/proc/sys/net/ipv4/tcp_fastopen" \
+        "ORIG_WS:/proc/sys/net/ipv4/tcp_window_scaling" \
+        "ORIG_MTU:/proc/sys/net/ipv4/tcp_mtu_probing" \
+        "ORIG_SSAI:/proc/sys/net/ipv4/tcp_slow_start_after_idle"
+    do
+        v=$(read_orig "${pair%%:*}")
+        [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
+    done
+    if [ "$1" = "with_rps" ] || [ "$RPS_TUNE" = "0" ]; then
+        for rps in \
+            /sys/class/net/rmnet*/queues/rx-*/rps_cpus \
+            /sys/class/net/v4-rmnet*/queues/rx-*/rps_cpus \
+            /sys/class/net/ccmni*/queues/rx-*/rps_cpus \
+            /sys/class/net/v4-ccmni*/queues/rx-*/rps_cpus \
+            /sys/class/net/wlan*/queues/rx-*/rps_cpus \
+            /sys/class/net/swlan*/queues/rx-*/rps_cpus \
+            /sys/class/net/ap*/queues/rx-*/rps_cpus
+        do
+            [ -w "$rps" ] && echo "00" > "$rps" 2>/dev/null
+        done
+    fi
+}
+
+if [ "$1" = "--restore-net" ]; then
+    restore_net_tuning with_rps
+    exit 0
+fi
 
 # Watcher sub-mode: receives precomputed RPS_MASK & MEM_KB (zero awk dependency in mksh!)
 if [ "$1" = "--watch" ]; then
@@ -113,9 +201,9 @@ if [ "$1" = "--watch" ]; then
                 iface=${iface%@*}
                 tag=""
                 case "$iface" in
-                    rmnet*|v4-rmnet*) tag="rmnet" ;;
-                    swlan*|ap[0-9]*) tag="swlan" ;;
-                    wlan*) tag="wlan" ;;
+                    rmnet*|v4-rmnet*|ccmni*|v4-ccmni*) tag="cell" ;;
+                    swlan*|ap[0-9]*|ap_br_*|wlan[1-9]*) tag="swlan" ;;
+                    wlan0) tag="wlan" ;;
                     tun*|ppp*) tag="vpn" ;;
                 esac
                 [ -z "$tag" ] && continue
@@ -227,6 +315,7 @@ if [ ! -f "$ORIG_FILE" ]; then
         printf 'ORIG_CHIP=%s\n' "$ochip"
     } > "$ORIG_FILE" 2>/dev/null
 fi
+snapshot_orig_net
 
 # 1. Unlock Hotspot max clients cleanly
 set_resetprop vendor.wifiap.debug.maxclient 32
@@ -253,10 +342,11 @@ elif [ -f "$ORIG_FILE" ]; then
     fi
 fi
 
-# 3. Apply initial TCP & LITTLE-core RPS tuning
+# 3. Apply initial TCP & LITTLE-core RPS tuning (or restore stock if toggled off)
 MEM_KB=$(get_mem_kb)
 RPS_MASK=$(compute_rps_mask)
 [ -z "$RPS_MASK" ] && RPS_MASK="06"
+[ "$NET_TUNING" = "0" ] && restore_net_tuning
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
 
 # Kill any stale watcher BEFORE changing Wi-Fi / Country Code so old config never fights back
@@ -273,6 +363,7 @@ rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 # 4. Unlock Wi-Fi 160MHz via Country Code (or clear forced override if WIFI_COUNTRY=AUTO)
 CC_MARKER="/dev/.duywifi5gfull_cc_forced"
 wifi_on=$(settings get global wifi_on 2>/dev/null)
+ap_mode=$(settings get global airplane_mode_on 2>/dev/null)
 prev_cc=""
 drv_before=""
 if [ "$WIFI_COUNTRY" = "AUTO" ]; then
@@ -283,12 +374,12 @@ if [ "$WIFI_COUNTRY" = "AUTO" ]; then
 else
     if [ "$wifi_on" = "1" ] || cmd wifi status 2>/dev/null | grep -q 'Wifi is enabled'; then
         i=0
-        while [ $i -lt 15 ]; do
+        while [ $i -lt 8 ]; do
             prev_cc=$(cmd wifi get-country-code 2>/dev/null)
             case "$prev_cc" in
                 *"= "*) break ;;
             esac
-            sleep 2
+            sleep 1
             i=$((i + 1))
         done
         drv_before=$(dumpsys wifi 2>/dev/null | grep -m1 'mDriverCountryCode:')
@@ -316,7 +407,7 @@ else
                 fi
                 ;;
         esac
-    else
+    elif [ "$ap_mode" != "1" ]; then
         cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
         touch "$CC_MARKER" 2>/dev/null
     fi

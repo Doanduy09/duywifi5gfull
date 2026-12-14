@@ -16,6 +16,7 @@ CODE=$(getprop ro.product.device)
 echo "Device   : $DEV ($CODE) | Module: $VER"
 
 MNTS=$(mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service' | wc -l)
+[ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ] && MNTS=$((MNTS + 1))
 echo "Mounts   : $MNTS active"
 
 PIDF="/dev/.duywifi5gfull_netmon.pid"
@@ -28,12 +29,15 @@ fi
 
 echo "TCP      : $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) / $(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
 echo "tcp_rmem : $(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
-RM_RPS=$(cat /sys/class/net/rmnet_data0/queues/rx-0/rps_cpus 2>/dev/null)
+CELL_RPS=$(cat /sys/class/net/rmnet_data0/queues/rx-0/rps_cpus /sys/class/net/ccmni0/queues/rx-0/rps_cpus 2>/dev/null | head -n 1)
 WL_RPS=$(cat /sys/class/net/wlan0/queues/rx-0/rps_cpus 2>/dev/null)
 SW_RPS=$(cat /sys/class/net/swlan0/queues/rx-0/rps_cpus 2>/dev/null)
-echo "RPS      : rmnet0=${RM_RPS:-off} wlan0=${WL_RPS:-off} swlan0=${SW_RPS:-off}"
+W2_RPS=$(cat /sys/class/net/wlan2/queues/rx-0/rps_cpus 2>/dev/null)
+echo "RPS      : cell=${CELL_RPS:-off} wlan0=${WL_RPS:-off} swlan0=${SW_RPS:-off} wlan2=${W2_RPS:-off}"
 echo "5G PSM   : $(settings get global psm_5G_mode 2>/dev/null)"
+AP_INFO=$(dumpsys wifi 2>/dev/null | grep -m1 'mCurrentSoftApInfoMap {' | sed 's/.*mCurrentSoftApInfoMap //')
 echo "Hotspot  : maxclient=$(getprop vendor.wifiap.maxclient) / chip=$(settings get secure wifi_ap_chip_maxclient 2>/dev/null)"
+[ -n "$AP_INFO" ] && [ "$AP_INFO" != "{}" ] && echo "SoftAP   : $AP_INFO"
 echo "Wi-Fi CC : $(cmd wifi get-country-code 2>/dev/null)"
 WIFI_LINE=$(cmd wifi status 2>/dev/null | grep -m1 'WifiInfo:')
 if [ -n "$WIFI_LINE" ]; then

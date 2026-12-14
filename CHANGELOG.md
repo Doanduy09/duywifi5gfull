@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.0
+- **Expanded Multi-Device & Multi-SoC Support**:
+  - **Universal `SoftapOverlay` Discovery & Fallback**: Queries `pm path com.samsung.android.wifi.softap.resources` dynamically during install, scans `/product`, `/system/product`, `/vendor`, `/odm`, `/system_ext`, and falls back cleanly to `$MODPATH/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk` (`priority=99`) on non-Samsung / AOSP / older Android 12–16 ROMs without existing `SoftapOverlay`.
+  - **Qualcomm Wi-Fi 7 (`WCN7850` / `kiwi_v2`) + ODM INI Paths**: Added `/odm/etc/wifi/` and `kiwi_v2` INI discovery while preserving higher stock `gVhtChannelWidth`/`gSoftApMaxPeers` caps; safe platform detection for Exynos (`SCSC`/`Broadcom`) and MediaTek (`connac`/`wifi.cfg`) without touching calibration blobs.
+  - **MediaTek & Dual-Band `--watch` Support**: Added `ccmni*`/`v4-ccmni*` cellular RPS tuning + `ap_br_*` & `wlan[1-9]*` SoftAP matching so Dual-Band `wlan2` never falsely triggers `force-country-code` STA logic.
+- **Full Live Rollback (`NET_TUNING=0` / `RPS_TUNE=0`) & Clean Boot**: Snapshots original TCP sysctls to `.orig_settings` for instant live rollback via `action.sh` and `uninstall.sh`; skips unnecessary country-code forcing during Airplane Mode with Wi-Fi off; displays live `SoftAP` state + `wlan2`/`cell` RPS in `action.sh`.
+
 ## v1.3.2
 - **Fix One UI Mobile Hotspot Startup Crash & Unlock UI 160 MHz (`b5q`)**:
   - Narrowed `devices/b5q/hostapd` forced `chwidth=2` range from `5000..5900` to `5180..5649` (`CH 36-64` and `CH 100-128`), eliminating `160 MHz: HT40 channel band is not in 160 MHz band` crashes on UNII-3 (`5745+` / CH 149+).

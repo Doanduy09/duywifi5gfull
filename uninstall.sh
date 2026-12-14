@@ -32,3 +32,5 @@ fi
 
 cmd wifi force-country-code disabled >/dev/null 2>&1
 rm -f /dev/.duywifi5gfull_cc_forced 2>/dev/null
+[ -x "$MODDIR/service.sh" ] && sh "$MODDIR/service.sh" --restore-net >/dev/null 2>&1
+rm -f /data/resource-cache/*SoftapOverlay*idmap /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null

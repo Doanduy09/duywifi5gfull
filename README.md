@@ -1,11 +1,12 @@
 # DuyWiFi5GFull
 
-Samsung Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu **Wi-Fi 160 MHz (2401/2402 Mbps)**, **Hotspot 32 thiết bị (UI/HAL)**, **5G NR + LTE-CA + TCP BBRv3/BBR + FQ + LITTLE-core RPS**, hỗ trợ **cập nhật OTA trực tiếp qua `updateJson`**.
+Samsung & Android Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu **Wi-Fi 160 MHz (2401/2402 Mbps)**, **Hotspot 32 thiết bị (UI/HAL)**, **5G NR + LTE-CA + TCP BBRv3/BBR + FQ + LITTLE-core RPS đa SoC**, hỗ trợ **cập nhật OTA trực tiếp qua `updateJson`**.
 
 ## Tính năng chính
 
-1. **Mở rộng kết nối Điểm phát Wi-Fi (Hotspot Max Clients)**
-   - Gắn runtime RRO `SoftapOverlay.apk` (`config_wifiHardwareSoftapMaxClientCount=32`) khi ROM có overlay tương ứng.
+1. **Mở rộng kết nối Điểm phát Wi-Fi (Hotspot Max Clients — Đa thiết bị)**
+   - Tự dò `pm path com.samsung.android.wifi.softap.resources` hoặc các đường dẫn `/product`, `/system/product`, `/vendor`, `/odm`, `/system_ext` để bind-mount RRO `SoftapOverlay.apk` (`config_wifiHardwareSoftapMaxClientCount=32`, `priority=99`).
+   - Tự fallback sang native module overlay (`/system/product/overlay/DuySoftapOverlay`) nếu thiết bị chưa có `SoftapOverlay` gốc (Android 12–16 / AOSP / dòng máy không phải Samsung).
    - Đồng bộ `vendor.wifiap.debug.maxclient`, `vendor.wifiap.defaultmaxclient`, `vendor.wifiap.maxclient` và `wifi_ap_chip_maxclient` ở boot.
    - Hỗ trợ bản vá `semwifi-service.jar` cho model đã kiểm chứng (`SM-F731B` / `b5q`, kiểm tra SHA256 nghiêm ngặt).
 
@@ -17,13 +18,13 @@ Samsung Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu *
      - `gIgnoreCAC=1` (Hotspot 160 MHz phát tức thì, không chờ quét DFS 60 giây)
      - `g_sta_sap_scc_on_dfs_chan=2` (chạy song song Wi-Fi 160 MHz + Hotspot 160 MHz)
      - `gSoftApMaxPeers=16` (ngưỡng an toàn firmware QCA/WCNSS tránh crash `RDDM`, không hạ cấp nếu gốc `> 16`; tầng UI/framework/hostapd vẫn mở `32` thiết bị)
-   - Hỗ trợ bản vá `/vendor/bin/hw/hostapd` kênh 36 (`5180 MHz`, `op_class=129`, `VHT160/HE160`) có kiểm tra điều kiện `5000 <= freq < 5900` (giữ nguyên tương thích 2.4 GHz & 6 GHz) cho thiết bị đã kiểm chứng SHA256 (`SM-F731B`).
+   - Hỗ trợ bản vá `/vendor/bin/hw/hostapd` kênh 36 (`5180 MHz`, `op_class=129`, `VHT160/HE160`) thu hẹp ép `160 MHz` đúng dải `5180..5649 MHz` (`CH 36–64`, `100–128`) và tự chuyển kênh mặc định UI `149` sang `36` (`160 MHz`) cho thiết bị đã kiểm chứng SHA256 (`SM-F731B`), tương thích cả Single-Band và Dual-Band (`2,4 GHz + 5 GHz`).
 
 3. **Tối ưu 5G, Tầng mạng nhân Linux, Pin & Nhiệt độ (`v1.1.0`)**
    - Tự tắt giới hạn tiết kiệm pin 5G (`psm_5G_mode=0` cho Single-SIM / `0,0` cho Dual-SIM), kiểm tra cả SIM 1 & SIM 2.
    - Tự chọn thuật toán kiểm soát nghẽn tốt nhất nhân hỗ trợ (`bbr3` → `bbr` → giữ nguyên gốc), hàng đợi `fq`, `tcp_notsent_lowat=131072`, `tcp_fastopen=3`, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`.
    - Bộ đệm TCP chuẩn chống hao RAM/pin nền (`tcp_rmem="4096 131072 16777216"`, `tcp_wmem="4096 65536 8388608"` trên máy `>= 6 GB` RAM) kèm nâng tối thiểu `rmem_max`/`wmem_max`/`netdev_max_backlog` không hạ cấp gốc.
-   - **LITTLE-core RPS (`compute_rps_mask`)**: chỉ định hướng gói mạng `rmnet*`, `wlan*`, `swlan*`, `ap*` vào cụm nhân tiết kiệm điện (trừ CPU0, không đánh thức nhân Prime), giúp mát máy & tiết kiệm pin; tự áp dụng lại bằng `ip monitor link` (ngủ trong kernel, `0%` CPU khi nhàn rỗi) mỗi khi bật Hotspot hay đổi mạng.
+   - **LITTLE-core RPS (`compute_rps_mask`) đa SoC**: tự tính bitmask CPU theo cụm nhân tiết kiệm điện của từng máy (Qualcomm SM8550/8650/8750, Exynos 8/10 nhân, MediaTek Dimensity), áp dụng cho `rmnet*`, `ccmni*`, `wlan*`, `swlan*`, `ap_br_*`, `ap*`; tự động áp dụng lại qua `ip monitor link` (ngủ trong kernel, `0%` CPU khi nhàn rỗi).
 
 ## Kết quả đo thực tế trên Galaxy Z Flip5 (`SM-F731B`, Viettel 5G)
 
@@ -46,5 +47,5 @@ File flash sinh ra tại `dist/duywifi5gfull.zip`. Cài trực tiếp qua **Kern
 
 ## Cơ chế an toàn đa thiết bị
 
-- `customize.sh` **không bao giờ** ghi đè nhị phân (`hostapd`, `semwifi-service.jar`) sang máy khác model/SHA256; khi cài trên máy Samsung khác (`S23/S24/S25/Fold/Exynos`), module tự bỏ qua patch nhị phân đặc thù và áp dụng toàn bộ tối ưu tương thích (`WCNSS_qcom_cfg.ini` riêng của máy đó, `SoftapOverlay` nếu hợp lệ, props, Country US, `psm_5G_mode`, BBR/TCP/RPS).
+- `customize.sh` **không bao giờ** ghi đè nhị phân (`hostapd`, `semwifi-service.jar`) sang máy khác model/SHA256; khi cài trên máy khác (`S23/S24/S25/Fold/Flip/Exynos/MediaTek`), module tự bỏ qua patch nhị phân đặc thù và áp dụng toàn bộ tối ưu tương thích (`WCNSS_qcom_cfg.ini` Qualcomm kể cả `kiwi_v2` WCN7850 hoặc giữ nguyên blob RF trên Exynos/MediaTek, `SoftapOverlay` + fallback RRO, props, Country US, `psm_5G_mode`, BBR/TCP/RPS đa nhân).
 - Ghi chú: Nếu dùng VPN/Proxy cục bộ (như `TPProxy`/`Xray`), hãy kiểm tra cấu hình bypass/routing khi dùng 5G cellular nếu ứng dụng chặn dữ liệu di động lúc khởi động.

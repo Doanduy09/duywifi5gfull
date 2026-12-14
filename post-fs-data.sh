@@ -103,6 +103,14 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /sys
     fi
 fi
 
+if [ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ]; then
+    chmod 0644 "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk"
+    chcon u:object_r:system_file:s0 "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" 2>/dev/null
+    if [ "$CACHE_DIRTY" = "1" ]; then
+        rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
+    fi
+fi
+
 if [ "$CACHE_DIRTY" = "1" ] && [ -n "$VER_CODE" ]; then
     printf '%s\n' "$VER_CODE" > "$MODDIR/.cache_ver" 2>/dev/null
 fi

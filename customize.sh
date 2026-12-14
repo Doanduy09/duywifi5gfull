@@ -17,10 +17,14 @@ ui_print "- Device: $MODEL ($DEV) | HW: $HW | SDK: $SDK"
 INI_SRC=""
 for cand in \
     /vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini \
+    /vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini \
     /vendor/etc/wifi/*/WCNSS_qcom_cfg.ini \
     /vendor/etc/wifi/WCNSS_qcom_cfg.ini \
+    /vendor/firmware/wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini \
     /vendor/firmware/wlan/qca_cld/WCNSS_qcom_cfg.ini \
-    /vendor/firmware/wlan/qca_cld/*/WCNSS_qcom_cfg.ini
+    /vendor/firmware/wlan/qca_cld/*/WCNSS_qcom_cfg.ini \
+    /odm/etc/wifi/WCNSS_qcom_cfg.ini \
+    /odm/etc/wifi/*/WCNSS_qcom_cfg.ini
 do
     if [ -f "$cand" ]; then
         INI_SRC=$(readlink -f "$cand" 2>/dev/null || echo "$cand")
@@ -70,34 +74,54 @@ if [ -n "$INI_SRC" ]; then
     fi
     ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (width=${TARGET_W}, MaxPeers=${TARGET_P}, DFS+SCC)"
 else
-    ui_print "- Non-Qualcomm or no WCNSS_qcom_cfg.ini detected; skipping INI step"
+    if [ -f /vendor/etc/wifi/wifi.cfg ] || [ -f /vendor/firmware/wifi.cfg ]; then
+        ui_print "- MediaTek Wi-Fi detected (using safe overlay, props, RPS & TCP tuning)"
+    elif ls /vendor/etc/wifi/nvram_net* /vendor/firmware/scsc/* /vendor/etc/wifi/*hcf >/dev/null 2>&1; then
+        ui_print "- Exynos/Broadcom Wi-Fi detected (preserving RF blobs; applying overlay, props, RPS & TCP)"
+    else
+        ui_print "- Non-Qualcomm Wi-Fi detected; skipping WCNSS INI step"
+    fi
 fi
 
-# 2. Safe SoftapOverlay RRO (check target overlay + com.android.wifi.resources when pm is running)
+# 2. Universal SoftapOverlay RRO (pm path lookup -> path scan -> native /system/product/overlay fallback)
 OVL_TARGET=""
-for ovl in \
-    /product/overlay/SoftapOverlay/SoftapOverlay.apk \
-    /vendor/overlay/SoftapOverlay/SoftapOverlay.apk
-do
-    if [ -f "$ovl" ]; then
-        OVL_TARGET="$ovl"
-        break
-    fi
-done
-
-WIFI_RES_OK=1
 if command -v pm >/dev/null 2>&1; then
-    if ! pm list packages 2>/dev/null | grep -q 'com\.android\.wifi\.resources'; then
-        WIFI_RES_OK=0
-    fi
+    OVL_PM=$(pm path com.samsung.android.wifi.softap.resources 2>/dev/null | head -n 1 | sed 's/^package://')
+    [ -n "$OVL_PM" ] && [ -f "$OVL_PM" ] && OVL_TARGET="$OVL_PM"
+fi
+if [ -z "$OVL_TARGET" ]; then
+    for ovl in \
+        /product/overlay/SoftapOverlay/SoftapOverlay.apk \
+        /system/product/overlay/SoftapOverlay/SoftapOverlay.apk \
+        /vendor/overlay/SoftapOverlay/SoftapOverlay.apk \
+        /odm/overlay/SoftapOverlay/SoftapOverlay.apk \
+        /system_ext/overlay/SoftapOverlay/SoftapOverlay.apk
+    do
+        if [ -f "$ovl" ]; then
+            OVL_TARGET="$ovl"
+            break
+        fi
+    done
 fi
 
-if [ "$WIFI_RES_OK" = "1" ] && [ -n "$OVL_TARGET" ] && [ -f "$MODPATH/common/SoftapOverlay.apk" ]; then
-    cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/files/SoftapOverlay.apk"
-    printf '%s\n' "$OVL_TARGET" > "$MODPATH/files/overlay_target.txt"
-    ui_print "- Staged SoftapOverlay (32+ UI/HAL clients) for $OVL_TARGET"
+WIFI_RES_OK=0
+if command -v pm >/dev/null 2>&1; then
+    pm list packages 2>/dev/null | grep -q 'com\.android\.wifi\.resources' && WIFI_RES_OK=1
+fi
+[ "$WIFI_RES_OK" = "0" ] && [ -d /apex/com.android.wifi ] && WIFI_RES_OK=1
+
+if [ "$WIFI_RES_OK" = "1" ] && [ -f "$MODPATH/common/SoftapOverlay.apk" ]; then
+    if [ -n "$OVL_TARGET" ]; then
+        cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/files/SoftapOverlay.apk"
+        printf '%s\n' "$OVL_TARGET" > "$MODPATH/files/overlay_target.txt"
+        ui_print "- Staged SoftapOverlay (32+ UI/HAL clients) for $OVL_TARGET"
+    else
+        mkdir -p "$MODPATH/system/product/overlay/DuySoftapOverlay"
+        cp -f "$MODPATH/common/SoftapOverlay.apk" "$MODPATH/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk"
+        ui_print "- Staged universal RRO fallback: /product/overlay/DuySoftapOverlay"
+    fi
 else
-    ui_print "- Target SoftapOverlay / WifiResources not matched; relying on props/config"
+    ui_print "- Target WifiResources not detected; relying on props/config"
 fi
 
 # 3. Verified device-specific binary patches (SHA256-guarded at install AND re-verified on every boot)
