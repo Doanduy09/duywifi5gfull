@@ -10,19 +10,20 @@ Universal Samsung Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) t
    - Hỗ trợ bản vá `semwifi-service.jar` cho model đã kiểm chứng (`SM-F731B` / `b5q`, kiểm tra SHA256 nghiêm ngặt).
 
 2. **Wi-Fi STA & Hotspot 5 GHz 160 MHz (2401 / 2402 Mbps)**
-   - Mở khóa `Country Code = US` tự động cho driver Wi-Fi để chạy full kênh 5 GHz 160 MHz (`2401/2401 Mbps`).
-   - Trên Samsung chạy **Qualcomm (`qcacld-3.0`)**, tự động nhân bản `WCNSS_qcom_cfg.ini` gốc của chính thiết bị lúc flash và chèn trước marker `END`:
-     - `gVhtChannelWidth=3`, `gStaPrefer80MHzOver160MHz=0`
+   - Mở khóa `Country Code = US` tự động cho driver Wi-Fi để chạy full kênh 5 GHz 160 MHz (`2401/2401 Mbps`). Có thể đổi sang `DE` (nếu cần Wi-Fi 2.4 GHz kênh 12–13) hoặc `AUTO` trong [config.conf](config.conf) (được giữ lại khi nâng cấp module).
+   - Trên Samsung chạy **Qualcomm (`qcacld-3.0`)**, tự động nhân bản `WCNSS_qcom_cfg.ini` gốc của chính thiết bị lúc flash và chèn trước marker `END` (không hạ cấp các máy Wi-Fi 7 nếu INI gốc đã cao hơn):
+     - `gVhtChannelWidth=3` (nếu gốc `< 3`), `gStaPrefer80MHzOver160MHz=0`
      - `gEnableDFSMasterCap=1`, `gEnableSAPManadatoryChanList=0`, `gindoor_channel_support=1`, `g_mark_sap_indoor_as_disable=0`, `gSapAllowAllChannel=1`
      - `gIgnoreCAC=1` (Hotspot 160 MHz phát tức thì, không chờ quét DFS 60 giây)
      - `g_sta_sap_scc_on_dfs_chan=2` (chạy song song Wi-Fi 160 MHz + Hotspot 160 MHz)
-     - `gSoftApMaxPeers=16` (ngưỡng an toàn firmware QCA/WCNSS tránh crash `RDDM`; tầng UI/framework/hostapd vẫn mở `32` thiết bị)
+     - `gSoftApMaxPeers=16` (ngưỡng an toàn firmware QCA/WCNSS tránh crash `RDDM`, không hạ cấp nếu gốc `> 16`; tầng UI/framework/hostapd vẫn mở `32` thiết bị)
    - Hỗ trợ bản vá `/vendor/bin/hw/hostapd` kênh 36 (`5180 MHz`, `op_class=129`, `VHT160/HE160`) có kiểm tra điều kiện `5000 <= freq < 5900` (giữ nguyên tương thích 2.4 GHz & 6 GHz) cho thiết bị đã kiểm chứng SHA256 (`SM-F731B`).
 
-3. **Tối ưu 5G & Tầng mạng nhân Linux**
-   - Tự tắt giới hạn tiết kiệm pin 5G (`psm_5G_mode=0` cho Single-SIM / `0,0` cho Dual-SIM).
-   - Tự chọn thuật toán kiểm soát nghẽn tốt nhất nhân hỗ trợ (`bbr3` → `bbr` → `cubic`), hàng đợi `fq`, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`.
-   - Tự co giãn buffer `tcp_rmem` / `tcp_wmem` theo dung lượng RAM (`MemTotal`) và tính toán mặt nạ CPU online cho `rmnet*` / `wlan*` RPS.
+3. **Tối ưu 5G, Tầng mạng nhân Linux, Pin & Nhiệt độ (`v1.1.0`)**
+   - Tự tắt giới hạn tiết kiệm pin 5G (`psm_5G_mode=0` cho Single-SIM / `0,0` cho Dual-SIM), kiểm tra cả SIM 1 & SIM 2.
+   - Tự chọn thuật toán kiểm soát nghẽn tốt nhất nhân hỗ trợ (`bbr3` → `bbr` → giữ nguyên gốc), hàng đợi `fq`, `tcp_notsent_lowat=131072`, `tcp_fastopen=3`, `tcp_mtu_probing=1`, `tcp_slow_start_after_idle=0`.
+   - Bộ đệm TCP chuẩn chống hao RAM/pin nền (`tcp_rmem="4096 131072 16777216"`, `tcp_wmem="4096 65536 8388608"` trên máy `>= 6 GB` RAM) kèm nâng tối thiểu `rmem_max`/`wmem_max`/`netdev_max_backlog` không hạ cấp gốc.
+   - **LITTLE-core RPS (`compute_rps_mask`)**: chỉ định hướng gói mạng `rmnet*`, `wlan*`, `swlan*`, `ap*` vào cụm nhân tiết kiệm điện (trừ CPU0, không đánh thức nhân Prime), giúp mát máy & tiết kiệm pin; tự áp dụng lại bằng `ip monitor link` (ngủ trong kernel, `0%` CPU khi nhàn rỗi) mỗi khi bật Hotspot hay đổi mạng.
 
 ## Kết quả đo thực tế trên Galaxy Z Flip5 (`SM-F731B`, Viettel 5G)
 

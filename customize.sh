@@ -34,6 +34,15 @@ if [ -n "$INI_SRC" ]; then
     cp -f "$INI_SRC" "$MODPATH/files/WCNSS_qcom_cfg.ini"
     printf '%s\n' "$INI_SRC" > "$MODPATH/files/ini_target.txt"
 
+    # Never downgrade newer Wi-Fi 7 / high-peer stock caps if ROM INI already exceeds target
+    CUR_W=$(awk -F= '/^gVhtChannelWidth=/{print $2; exit}' "$MODPATH/files/WCNSS_qcom_cfg.ini" 2>/dev/null)
+    TARGET_W=3
+    [ -n "$CUR_W" ] && [ "$CUR_W" -gt 3 ] 2>/dev/null && TARGET_W="$CUR_W"
+
+    CUR_P=$(awk -F= '/^gSoftApMaxPeers=/{print $2; exit}' "$MODPATH/files/WCNSS_qcom_cfg.ini" 2>/dev/null)
+    TARGET_P=16
+    [ -n "$CUR_P" ] && [ "$CUR_P" -gt 16 ] 2>/dev/null && TARGET_P="$CUR_P"
+
     # Strip existing keys cleanly (first-match-wins in qcacld) and insert before END
     for k in \
         gVhtChannelWidth \
@@ -50,7 +59,7 @@ if [ -n "$INI_SRC" ]; then
         sed -i "/^${k}=/d" "$MODPATH/files/WCNSS_qcom_cfg.ini"
     done
 
-    TUNED_KEYS="gVhtChannelWidth=3\ngStaPrefer80MHzOver160MHz=0\ngEnableDFSMasterCap=1\ngEnableSAPManadatoryChanList=0\ngindoor_channel_support=1\ng_mark_sap_indoor_as_disable=0\ngSapAllowAllChannel=1\ngIgnoreCAC=1\ng_sta_sap_scc_on_dfs_chan=2\ngSoftApMaxPeers=16"
+    TUNED_KEYS="gVhtChannelWidth=${TARGET_W}\ngStaPrefer80MHzOver160MHz=0\ngEnableDFSMasterCap=1\ngEnableSAPManadatoryChanList=0\ngindoor_channel_support=1\ng_mark_sap_indoor_as_disable=0\ngSapAllowAllChannel=1\ngIgnoreCAC=1\ng_sta_sap_scc_on_dfs_chan=2\ngSoftApMaxPeers=${TARGET_P}"
     if grep -q '^END$' "$MODPATH/files/WCNSS_qcom_cfg.ini"; then
         awk -v ins="$TUNED_KEYS" '/^END$/{ gsub(/\\n/, "\n", ins); print ins } { print }' \
             "$MODPATH/files/WCNSS_qcom_cfg.ini" > "$MODPATH/files/WCNSS_qcom_cfg.ini.tmp" && \
@@ -58,7 +67,7 @@ if [ -n "$INI_SRC" ]; then
     else
         printf '\n%b\n' "$TUNED_KEYS" >> "$MODPATH/files/WCNSS_qcom_cfg.ini"
     fi
-    ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (160MHz + DFS + SCC + MaxPeers=16)"
+    ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (width=${TARGET_W}, MaxPeers=${TARGET_P}, DFS+SCC)"
 else
     ui_print "- Non-Qualcomm or no WCNSS_qcom_cfg.ini detected; skipping INI step"
 fi
@@ -104,6 +113,13 @@ if [ -d "$MODPATH/devices/$DEV" ]; then
             ui_print "! semwifi-service.jar checksum mismatch ($CUR_J); skipping JAR patch for safety"
         fi
     fi
+fi
+
+# Preserve existing user config.conf on module upgrade
+OLD_CFG="/data/adb/modules/duywifi5gfull/config.conf"
+if [ -f "$OLD_CFG" ]; then
+    cp -f "$OLD_CFG" "$MODPATH/config.conf"
+    ui_print "- Preserved existing user config.conf"
 fi
 
 # Clean staging folders not needed at runtime

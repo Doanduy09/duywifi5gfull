@@ -34,6 +34,7 @@ Remove-Item "$outApk.idsig" -Force -ErrorAction SilentlyContinue
 $lfFiles = @(
     'module.prop',
     'sepolicy.rule',
+    'config.conf',
     'customize.sh',
     'post-fs-data.sh',
     'service.sh',
@@ -57,7 +58,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $fs = [IO.File]::Open($outZip, [IO.FileMode]::Create)
 $zip = New-Object System.IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
 try {
-    $includeItems = @('module.prop','sepolicy.rule','customize.sh','post-fs-data.sh','service.sh','META-INF','common','devices')
+    $includeItems = @('module.prop','sepolicy.rule','config.conf','customize.sh','post-fs-data.sh','service.sh','META-INF','common','devices')
     foreach ($item in $includeItems) {
         $full = Join-Path $root $item
         if (-not (Test-Path $full)) { continue }

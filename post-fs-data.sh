@@ -17,7 +17,7 @@ if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.t
         chmod 0644 "$MODDIR/files/WCNSS_qcom_cfg.ini"
         chcon --reference="$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" 2>/dev/null || \
             chcon u:object_r:vendor_configs_file:s0 "$MODDIR/files/WCNSS_qcom_cfg.ini" 2>/dev/null
-        mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
+        grep -q " $INI_TARGET " /proc/mounts 2>/dev/null || mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
     fi
 fi
 
@@ -26,7 +26,7 @@ if [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
     chmod 0755 "$MODDIR/files/hostapd"
     chcon --reference=/vendor/bin/hw/hostapd "$MODDIR/files/hostapd" 2>/dev/null || \
         chcon u:object_r:hal_wifi_hostapd_default_exec:s0 "$MODDIR/files/hostapd" 2>/dev/null
-    mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
+    grep -q " /vendor/bin/hw/hostapd " /proc/mounts 2>/dev/null || mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
 fi
 
 if [ -f "$MODDIR/files/SoftapOverlay.apk" ] && [ -f "$MODDIR/files/overlay_target.txt" ]; then
@@ -35,11 +35,7 @@ if [ -f "$MODDIR/files/SoftapOverlay.apk" ] && [ -f "$MODDIR/files/overlay_targe
         chmod 0644 "$MODDIR/files/SoftapOverlay.apk"
         chcon --reference="$OVL_TARGET" "$MODDIR/files/SoftapOverlay.apk" 2>/dev/null || \
             chcon u:object_r:system_file:s0 "$MODDIR/files/SoftapOverlay.apk" 2>/dev/null
-        mount -o bind "$MODDIR/files/SoftapOverlay.apk" "$OVL_TARGET"
-        if [ ! -f "$MODDIR/.idmap_refreshed" ]; then
-            rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
-            touch "$MODDIR/.idmap_refreshed"
-        fi
+        grep -q " $OVL_TARGET " /proc/mounts 2>/dev/null || mount -o bind "$MODDIR/files/SoftapOverlay.apk" "$OVL_TARGET"
     fi
 fi
 
@@ -47,7 +43,13 @@ if [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /system/framework/semwifi-
     chmod 0644 "$MODDIR/files/semwifi-service.jar"
     chcon --reference=/system/framework/semwifi-service.jar "$MODDIR/files/semwifi-service.jar" 2>/dev/null || \
         chcon u:object_r:system_file:s0 "$MODDIR/files/semwifi-service.jar" 2>/dev/null
-    mount -o bind "$MODDIR/files/semwifi-service.jar" /system/framework/semwifi-service.jar
+    grep -q " /system/framework/semwifi-service.jar " /proc/mounts 2>/dev/null || mount -o bind "$MODDIR/files/semwifi-service.jar" /system/framework/semwifi-service.jar
+fi
+
+if [ ! -f "$MODDIR/.idmap_refreshed" ]; then
+    rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
+    rm -f /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null
+    touch "$MODDIR/.idmap_refreshed"
 fi
 
 RP=$(find_resetprop)
