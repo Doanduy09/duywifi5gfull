@@ -49,6 +49,8 @@ try {
         'customize.sh',
         'post-fs-data.sh',
         'service.sh',
+        'action.sh',
+        'uninstall.sh',
         'update.json',
         'META-INF\com\google\android\update-binary',
         'META-INF\com\google\android\updater-script'
@@ -70,7 +72,7 @@ try {
     $fs = [IO.File]::Open($outZip, [IO.FileMode]::Create)
     $zip = New-Object System.IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        $includeItems = @('module.prop','sepolicy.rule','config.conf','customize.sh','post-fs-data.sh','service.sh','META-INF','common','devices')
+        $includeItems = @('module.prop','sepolicy.rule','config.conf','customize.sh','post-fs-data.sh','service.sh','action.sh','uninstall.sh','META-INF','common','devices')
         foreach ($item in $includeItems) {
             $full = Join-Path $root $item
             if (-not (Test-Path $full)) { continue }

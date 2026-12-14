@@ -123,12 +123,18 @@ if [ -d "$MODPATH/devices/$DEV" ]; then
     fi
 fi
 
-# Preserve existing user config.conf on module upgrade
-OLD_CFG="/data/adb/modules/duywifi5gfull/config.conf"
-if [ -f "$OLD_CFG" ]; then
-    cp -f "$OLD_CFG" "$MODPATH/config.conf"
-    ui_print "- Preserved existing user config.conf"
+# Merge existing user settings into new config.conf template (keeps new options & comments)
+OLD_MOD="/data/adb/modules/duywifi5gfull"
+if [ -f "$OLD_MOD/config.conf" ]; then
+    for cfg_k in WIFI_COUNTRY FULL_5G_NO_PSM NET_TUNING RPS_TUNE; do
+        cfg_v=$(grep -m1 "^[[:space:]]*${cfg_k}=" "$OLD_MOD/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')
+        if [ -n "$cfg_v" ]; then
+            sed -i "s|^[ \t]*${cfg_k}=.*|${cfg_k}=${cfg_v}|" "$MODPATH/config.conf"
+        fi
+    done
+    ui_print "- Merged existing user settings into config.conf"
 fi
+[ -f "$OLD_MOD/.orig_settings" ] && cp -f "$OLD_MOD/.orig_settings" "$MODPATH/.orig_settings"
 
 # Clean staging folders not needed at runtime
 rm -rf "$MODPATH/common" "$MODPATH/devices" "$MODPATH/overlay-src" "$MODPATH/tools" 2>/dev/null
@@ -136,6 +142,8 @@ rm -rf "$MODPATH/common" "$MODPATH/devices" "$MODPATH/overlay-src" "$MODPATH/too
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
+[ -f "$MODPATH/action.sh" ] && set_perm "$MODPATH/action.sh" 0 0 0755
+[ -f "$MODPATH/uninstall.sh" ] && set_perm "$MODPATH/uninstall.sh" 0 0 0755
 [ -f "$MODPATH/files/hostapd" ] && set_perm "$MODPATH/files/hostapd" 0 2000 0755
 
 ui_print "- Installation complete. Reboot to apply!"

@@ -95,9 +95,10 @@ if [ "$1" = "--watch" ]; then
     trap '' HUP
     RPS_MASK="$2"
     MEM_KB="$3"
+    WATCH_DELAY="${4:-20}"
     [ -z "$MEM_KB" ] && MEM_KB=$(get_mem_kb)
     [ -z "$RPS_MASK" ] && RPS_MASK="06"
-    sleep 20
+    [ "$WATCH_DELAY" -gt 0 ] 2>/dev/null && sleep "$WATCH_DELAY"
     apply_net_tuning "$RPS_MASK" "$MEM_KB"
     if command -v ip >/dev/null 2>&1; then
         while true; do
@@ -207,10 +208,25 @@ compute_rps_mask() {
     fi
 }
 
-until [ "$(getprop sys.boot_completed)" = "1" ]; do
-    sleep 2
-done
-sleep 3
+if [ "$1" != "--apply" ]; then
+    until [ "$(getprop sys.boot_completed)" = "1" ]; do
+        sleep 2
+    done
+    sleep 3
+fi
+
+# Snapshot pre-module settings once for clean uninstall / config rollback
+ORIG_FILE="$MODDIR/.orig_settings"
+if [ ! -f "$ORIG_FILE" ]; then
+    opsm=$(settings get global psm_5G_mode 2>/dev/null)
+    ochip=$(settings get secure wifi_ap_chip_maxclient 2>/dev/null)
+    [ -z "$opsm" ] || [ "$opsm" = "null" ] && opsm="__NULL__"
+    [ -z "$ochip" ] || [ "$ochip" = "null" ] && ochip="__NULL__"
+    {
+        printf 'ORIG_PSM=%s\n' "$opsm"
+        printf 'ORIG_CHIP=%s\n' "$ochip"
+    } > "$ORIG_FILE" 2>/dev/null
+fi
 
 # 1. Unlock Hotspot max clients cleanly
 set_resetprop vendor.wifiap.debug.maxclient 32
@@ -218,7 +234,7 @@ set_resetprop vendor.wifiap.defaultmaxclient 32
 set_resetprop vendor.wifiap.maxclient 32
 settings put secure wifi_ap_chip_maxclient 32 >/dev/null 2>&1
 
-# 2. Disable 5G Power Saving throttling dynamically (Single-SIM vs Dual-SIM safe)
+# 2. Disable 5G Power Saving throttling dynamically (or restore stock if FULL_5G_NO_PSM=0)
 SLOTS=$(getprop ro.multisim.simslotcount)
 [ -z "$SLOTS" ] && case "$(getprop persist.radio.multisim.config)" in dsds|dsda) SLOTS=2 ;; *) SLOTS=1 ;; esac
 CUR_PSM=$(settings get global psm_5G_mode 2>/dev/null)
@@ -228,6 +244,13 @@ if [ "$FULL_5G_NO_PSM" = "1" ]; then
     else
         settings put global psm_5G_mode 0 >/dev/null 2>&1
     fi
+elif [ -f "$ORIG_FILE" ]; then
+    opsm=$(grep -m1 '^ORIG_PSM=' "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+    if [ "$opsm" = "__NULL__" ]; then
+        settings delete global psm_5G_mode >/dev/null 2>&1
+    elif [ -n "$opsm" ]; then
+        settings put global psm_5G_mode "$opsm" >/dev/null 2>&1
+    fi
 fi
 
 # 3. Apply initial TCP & LITTLE-core RPS tuning
@@ -236,11 +259,17 @@ RPS_MASK=$(compute_rps_mask)
 [ -z "$RPS_MASK" ] && RPS_MASK="06"
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
 
-# 4. Unlock Wi-Fi 160MHz via Country Code (skip wait loop if AUTO or Wi-Fi disabled)
+# 4. Unlock Wi-Fi 160MHz via Country Code (or clear forced override if WIFI_COUNTRY=AUTO)
+CC_MARKER="/dev/.duywifi5gfull_cc_forced"
 wifi_on=$(settings get global wifi_on 2>/dev/null)
 prev_cc=""
 drv_before=""
-if [ "$WIFI_COUNTRY" != "AUTO" ]; then
+if [ "$WIFI_COUNTRY" = "AUTO" ]; then
+    if [ -f "$CC_MARKER" ]; then
+        cmd wifi force-country-code disabled >/dev/null 2>&1
+        rm -f "$CC_MARKER" 2>/dev/null
+    fi
+else
     if [ "$wifi_on" = "1" ] || cmd wifi status 2>/dev/null | grep -q 'Wifi is enabled'; then
         i=0
         while [ $i -lt 15 ]; do
@@ -255,12 +284,14 @@ if [ "$WIFI_COUNTRY" != "AUTO" ]; then
         case "$drv_before" in
             *": $WIFI_COUNTRY"*)
                 cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+                touch "$CC_MARKER" 2>/dev/null
                 ;;
             *)
                 if [ "$wifi_on" = "1" ]; then
                     cmd wifi set-wifi-enabled disabled >/dev/null 2>&1
                     sleep 3
                     cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+                    touch "$CC_MARKER" 2>/dev/null
                     cmd wifi set-wifi-enabled enabled >/dev/null 2>&1
                     j=0
                     while [ $j -lt 8 ]; do
@@ -270,11 +301,13 @@ if [ "$WIFI_COUNTRY" != "AUTO" ]; then
                     done
                 else
                     cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+                    touch "$CC_MARKER" 2>/dev/null
                 fi
                 ;;
         esac
     else
         cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+        touch "$CC_MARKER" 2>/dev/null
     fi
 fi
 
@@ -290,12 +323,14 @@ if [ -f "$PIDFILE" ]; then
 fi
 rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 
+WATCH_DELAY=20
+[ "$1" = "--apply" ] && WATCH_DELAY=0
 SH_BIN=$(command -v sh 2>/dev/null)
 [ -z "$SH_BIN" ] && SH_BIN="/system/bin/sh"
 if command -v setsid >/dev/null 2>&1; then
-    setsid "$SH_BIN" "$MODDIR/service.sh" --watch "$RPS_MASK" "$MEM_KB" </dev/null >/dev/null 2>&1 &
+    setsid "$SH_BIN" "$MODDIR/service.sh" --watch "$RPS_MASK" "$MEM_KB" "$WATCH_DELAY" </dev/null >/dev/null 2>&1 &
 else
-    "$SH_BIN" "$MODDIR/service.sh" --watch "$RPS_MASK" "$MEM_KB" </dev/null >/dev/null 2>&1 &
+    "$SH_BIN" "$MODDIR/service.sh" --watch "$RPS_MASK" "$MEM_KB" "$WATCH_DELAY" </dev/null >/dev/null 2>&1 &
 fi
 echo "$!" > "$PIDFILE"
 

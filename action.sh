@@ -1,0 +1,44 @@
+#!/system/bin/sh
+case "$0" in
+    */*) MODDIR=${0%/*} ;;
+    *) MODDIR="." ;;
+esac
+
+echo "=========================================="
+echo "   DuyWiFi5GFull - Live Apply & Status"
+echo "=========================================="
+
+sh "$MODDIR/service.sh" --apply
+
+VER=$(grep -m1 '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
+DEV=$(getprop ro.product.model)
+CODE=$(getprop ro.product.device)
+echo "Device   : $DEV ($CODE) | Module: $VER"
+
+MNTS=$(mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service' | wc -l)
+echo "Mounts   : $MNTS active"
+
+PIDF="/dev/.duywifi5gfull_netmon.pid"
+WPID=$(cat "$PIDF" 2>/dev/null)
+if [ -n "$WPID" ] && [ -d "/proc/$WPID" ]; then
+    echo "Watcher  : Running (PID $WPID)"
+else
+    echo "Watcher  : Stopped"
+fi
+
+echo "TCP      : $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) / $(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
+echo "tcp_rmem : $(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
+RM_RPS=$(cat /sys/class/net/rmnet_data0/queues/rx-0/rps_cpus 2>/dev/null)
+WL_RPS=$(cat /sys/class/net/wlan0/queues/rx-0/rps_cpus 2>/dev/null)
+SW_RPS=$(cat /sys/class/net/swlan0/queues/rx-0/rps_cpus 2>/dev/null)
+echo "RPS      : rmnet0=${RM_RPS:-off} wlan0=${WL_RPS:-off} swlan0=${SW_RPS:-off}"
+echo "5G PSM   : $(settings get global psm_5G_mode 2>/dev/null)"
+echo "Hotspot  : maxclient=$(getprop vendor.wifiap.maxclient) / chip=$(settings get secure wifi_ap_chip_maxclient 2>/dev/null)"
+echo "Wi-Fi CC : $(cmd wifi get-country-code 2>/dev/null)"
+WIFI_LINE=$(cmd wifi status 2>/dev/null | grep -m1 'WifiInfo:')
+if [ -n "$WIFI_LINE" ]; then
+    echo "Wi-Fi STA: $(echo "$WIFI_LINE" | sed 's/.*WifiInfo: //; s/, BSSID:.*Link speed: /, Link: /; s/, Tx Link speed:.*Frequency: /, Freq: /; s/, Net ID:.*//')"
+else
+    echo "Wi-Fi STA: Disabled / Disconnected"
+fi
+echo "=========================================="

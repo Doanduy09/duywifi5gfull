@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.0
+- **KernelSU / APatch `action.sh`**: Added one-tap **Action** button support inside the root manager to apply `config.conf` edits live without rebooting and view live Wi-Fi / Hotspot / 5G / TCP / RPS telemetry.
+- **Smart `config.conf` OTA Merge**: Preserves user key values (`WIFI_COUNTRY`, `FULL_5G_NO_PSM`, `NET_TUNING`, `RPS_TUNE`) across updates without overwriting new config options/comments.
+- **Clean `uninstall.sh` & Config Rollback**: Snapshots original pre-module `psm_5G_mode` and `wifi_ap_chip_maxclient` to `.orig_settings` and restores stock values on uninstall or when toggling options off (`FULL_5G_NO_PSM=0`, `WIFI_COUNTRY=AUTO`).
+
 ## v1.2.0
 - **OTA Update Support**: Added `updateJson` in `module.prop` + `update.json` for one-tap OTA updates in KernelSU / KernelSU Next / APatch / Magisk.
 - **Fix `--watch` Buffer/RPS Downgrade**: Removed `awk` dependency from `--watch` and `/proc/meminfo` parsing so `/system/bin/sh` (`mksh`) never downgrades `tcp_rmem`/`tcp_wmem` after 20s.
