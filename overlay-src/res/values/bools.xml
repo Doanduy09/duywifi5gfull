@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <bool name="config_wifiSofapClientForceDisconnectSupported">false</bool>
+    <bool name="config_wifiSoftapClientForceDisconnectSupported">false</bool>
     <bool name="config_wifiSoftApDynamicCountryCodeUpdateSupported">true</bool>
     <bool name="config_wifiSoftapResetMaxClientSettingConfig">false</bool>
     <bool name="config_wifi_softap_acs_supported">true</bool>

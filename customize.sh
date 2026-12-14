@@ -13,6 +13,19 @@ HW=$(getprop ro.hardware)
 SDK=$(getprop ro.build.version.sdk)
 ui_print "- Device: $MODEL ($DEV) | HW: $HW | SDK: $SDK"
 
+# Optional knobs used while cloning WCNSS INI (prefer previous install values)
+read_install_cfg() {
+    local key="$1" def="$2" val=""
+    if [ -f "/data/adb/modules/duywifi5gfull/config.conf" ]; then
+        val=$(grep -m1 "^[[:space:]]*${key}=" "/data/adb/modules/duywifi5gfull/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')
+    fi
+    if [ -z "$val" ] && [ -f "$MODPATH/config.conf" ]; then
+        val=$(grep -m1 "^[[:space:]]*${key}=" "$MODPATH/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')
+    fi
+    [ -n "$val" ] && echo "$val" || echo "$def"
+}
+IGNORE_CAC=$(read_install_cfg IGNORE_CAC 1)
+
 # 1. Dynamic Qualcomm WCNSS_qcom_cfg.ini tuning (clones target device's own INI!)
 INI_SRC=""
 for cand in \
@@ -64,7 +77,9 @@ if [ -n "$INI_SRC" ]; then
         sed -i "/^[ \t]*${k}[ \t]*=/d" "$MODPATH/files/WCNSS_qcom_cfg.ini"
     done
 
-    TUNED_KEYS="gVhtChannelWidth=${TARGET_W}\ngStaPrefer80MHzOver160MHz=0\ngEnableDFSMasterCap=1\ngEnableSAPManadatoryChanList=0\ngindoor_channel_support=1\ng_mark_sap_indoor_as_disable=0\ngSapAllowAllChannel=1\ngIgnoreCAC=1\ng_sta_sap_scc_on_dfs_chan=2\ngSoftApMaxPeers=${TARGET_P}"
+    IGNORE_CAC_VAL=1
+    [ "$IGNORE_CAC" = "0" ] && IGNORE_CAC_VAL=0
+    TUNED_KEYS="gVhtChannelWidth=${TARGET_W}\ngStaPrefer80MHzOver160MHz=0\ngEnableDFSMasterCap=1\ngEnableSAPManadatoryChanList=0\ngindoor_channel_support=1\ng_mark_sap_indoor_as_disable=0\ngSapAllowAllChannel=1\ngIgnoreCAC=${IGNORE_CAC_VAL}\ng_sta_sap_scc_on_dfs_chan=2\ngSoftApMaxPeers=${TARGET_P}"
     if grep -q '^[[:space:]]*END[[:space:]]*$' "$MODPATH/files/WCNSS_qcom_cfg.ini"; then
         awk -v ins="$TUNED_KEYS" '/^[ \t]*END[ \t]*$/{ gsub(/\\n/, "\n", ins); print ins } { print }' \
             "$MODPATH/files/WCNSS_qcom_cfg.ini" > "$MODPATH/files/WCNSS_qcom_cfg.ini.tmp" && \
@@ -72,7 +87,7 @@ if [ -n "$INI_SRC" ]; then
     else
         printf '\n%b\n' "$TUNED_KEYS" >> "$MODPATH/files/WCNSS_qcom_cfg.ini"
     fi
-    ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (width=${TARGET_W}, MaxPeers=${TARGET_P}, DFS+SCC)"
+    ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (width=${TARGET_W}, MaxPeers=${TARGET_P}, IgnoreCAC=${IGNORE_CAC_VAL}, DFS+SCC)"
 else
     if [ -f /vendor/etc/wifi/wifi.cfg ] || [ -f /vendor/firmware/wifi.cfg ]; then
         ui_print "- MediaTek Wi-Fi detected (using safe overlay, props, RPS & TCP tuning)"
@@ -124,12 +139,13 @@ else
     ui_print "- Target WifiResources not detected; relying on props/config"
 fi
 
-# 3. Verified device-specific binary patches (SHA256-guarded at install AND re-verified on every boot)
+# 3. Verified device-specific binary patches (SHA256-guarded at install; boot remount uses stamped stock hash)
 if [ -d "$MODPATH/devices/$DEV" ]; then
     if [ -f "$MODPATH/devices/$DEV/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
         CUR_H=$(sha256sum /vendor/bin/hw/hostapd 2>/dev/null | awk '{print $1}')
         if [ "$DEV" = "b5q" ] && { [ "$CUR_H" = "88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa" ] || [ "$CUR_H" = "950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706" ] || [ "$CUR_H" = "c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574" ] || [ "$CUR_H" = "55e4b60282c86a6898108d42c3b57c99c17188aa786d91c8e37825ae4ac56698" ]; }; then
             cp -f "$MODPATH/devices/$DEV/hostapd" "$MODPATH/files/hostapd"
+            printf '%s\n' "$CUR_H" > "$MODPATH/files/hostapd.stock_sha256"
             ui_print "- Verified & staged 160MHz Hotspot hostapd patch for $DEV"
         else
             ui_print "! Hostapd checksum mismatch ($CUR_H); skipping binary patch for safety"
@@ -140,6 +156,7 @@ if [ -d "$MODPATH/devices/$DEV" ]; then
         CUR_J=$(sha256sum /system/framework/semwifi-service.jar 2>/dev/null | awk '{print $1}')
         if [ "$DEV" = "b5q" ] && { [ "$CUR_J" = "1ddd9180a94952de30094b62089643eee086841fcc680c91fef0e08c27dae2e2" ] || [ "$CUR_J" = "b680cf8afb85f87ccd6089d96f5d654d28a0d81e4a95ffa53770a9e1554396b5" ]; }; then
             cp -f "$MODPATH/devices/$DEV/semwifi-service.jar" "$MODPATH/files/semwifi-service.jar"
+            printf '%s\n' "$CUR_J" > "$MODPATH/files/semwifi-service.stock_sha256"
             ui_print "- Verified & staged 32-client semwifi-service.jar patch for $DEV"
         else
             ui_print "! semwifi-service.jar checksum mismatch ($CUR_J); skipping JAR patch for safety"
@@ -150,7 +167,7 @@ fi
 # Merge existing user settings into new config.conf template (keeps new options & comments)
 OLD_MOD="/data/adb/modules/duywifi5gfull"
 if [ -f "$OLD_MOD/config.conf" ]; then
-    for cfg_k in WIFI_COUNTRY FULL_5G_NO_PSM NET_TUNING RPS_TUNE; do
+    for cfg_k in WIFI_COUNTRY FULL_5G_NO_PSM NET_TUNING RPS_TUNE IGNORE_CAC; do
         cfg_v=$(grep -m1 "^[[:space:]]*${cfg_k}=" "$OLD_MOD/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')
         if [ -n "$cfg_v" ]; then
             sed -i "s|^[ \t]*${cfg_k}=.*|${cfg_k}=${cfg_v}|" "$MODPATH/config.conf"

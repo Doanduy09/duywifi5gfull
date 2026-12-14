@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.1
+- **Fix boot mount miss for `hostapd` / `semwifi-service.jar`**: Install now stamps the verified stock SHA256; `post-fs-data.sh` remounts using that stamp (plus full allowlist fallback for older installs). Prevents silent “staged but not mounted” after reboot on alternate Flip5 firmwares.
+- **Fix Softap overlay typo**: `config_wifiSoftapClientForceDisconnectSupported` (was missing `t`) so the RRO bool actually applies.
+- **Safer TCP snapshot**: `.orig_settings` records live sysctls as-is (no forced `cubic` rewrite when BBR is already active).
+- **Config**: keep `WIFI_COUNTRY=US`/`DE` for full STA/Hotspot TX power; add `IGNORE_CAC` toggle; `action.sh` now reports hostapd/semwifi mount health.
+
 ## v1.4.0
 - **Expanded Multi-Device & Multi-SoC Support**:
   - **Universal `SoftapOverlay` Discovery & Fallback**: Queries `pm path com.samsung.android.wifi.softap.resources` dynamically during install, scans `/product`, `/system/product`, `/vendor`, `/odm`, `/system_ext`, and falls back cleanly to `$MODPATH/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk` (`priority=99`) on non-Samsung / AOSP / older Android 12–16 ROMs without existing `SoftapOverlay`.

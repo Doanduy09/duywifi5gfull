@@ -111,31 +111,22 @@ read_orig() {
 snapshot_orig_net() {
     local orig="$MODDIR/.orig_settings" cur_cc
     grep -q '^ORIG_CC=' "$orig" 2>/dev/null && return 0
+    # Always snapshot the live sysctls as-is (never invent cubic if another module already set BBR).
     cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
-    if [ "$cur_cc" = "bbr3" ] || [ "$cur_cc" = "bbr" ]; then
-        {
-            printf 'ORIG_CC=cubic\n'
-            printf 'ORIG_QDISC=pfifo_fast\n'
-            printf 'ORIG_TFO=1\n'
-            printf 'ORIG_MTU=0\n'
-            printf 'ORIG_SSAI=1\n'
-        } >> "$orig" 2>/dev/null
-    else
-        {
-            printf 'ORIG_CC=%s\n' "${cur_cc:-cubic}"
-            printf 'ORIG_QDISC=%s\n' "$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
-            printf 'ORIG_RMEM_MAX=%s\n' "$(cat /proc/sys/net/core/rmem_max 2>/dev/null)"
-            printf 'ORIG_WMEM_MAX=%s\n' "$(cat /proc/sys/net/core/wmem_max 2>/dev/null)"
-            printf 'ORIG_RMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
-            printf 'ORIG_WMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_wmem 2>/dev/null)"
-            printf 'ORIG_BACKLOG=%s\n' "$(cat /proc/sys/net/core/netdev_max_backlog 2>/dev/null)"
-            printf 'ORIG_NOTSENT=%s\n' "$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)"
-            printf 'ORIG_TFO=%s\n' "$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)"
-            printf 'ORIG_WS=%s\n' "$(cat /proc/sys/net/ipv4/tcp_window_scaling 2>/dev/null)"
-            printf 'ORIG_MTU=%s\n' "$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null)"
-            printf 'ORIG_SSAI=%s\n' "$(cat /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null)"
-        } >> "$orig" 2>/dev/null
-    fi
+    {
+        printf 'ORIG_CC=%s\n' "${cur_cc:-cubic}"
+        printf 'ORIG_QDISC=%s\n' "$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
+        printf 'ORIG_RMEM_MAX=%s\n' "$(cat /proc/sys/net/core/rmem_max 2>/dev/null)"
+        printf 'ORIG_WMEM_MAX=%s\n' "$(cat /proc/sys/net/core/wmem_max 2>/dev/null)"
+        printf 'ORIG_RMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
+        printf 'ORIG_WMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_wmem 2>/dev/null)"
+        printf 'ORIG_BACKLOG=%s\n' "$(cat /proc/sys/net/core/netdev_max_backlog 2>/dev/null)"
+        printf 'ORIG_NOTSENT=%s\n' "$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)"
+        printf 'ORIG_TFO=%s\n' "$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)"
+        printf 'ORIG_WS=%s\n' "$(cat /proc/sys/net/ipv4/tcp_window_scaling 2>/dev/null)"
+        printf 'ORIG_MTU=%s\n' "$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null)"
+        printf 'ORIG_SSAI=%s\n' "$(cat /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null)"
+    } >> "$orig" 2>/dev/null
 }
 
 restore_net_tuning() {
