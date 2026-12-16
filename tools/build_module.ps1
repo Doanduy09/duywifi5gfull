@@ -16,19 +16,24 @@ function Invoke-Checked {
     }
 }
 
+function Build-OverlayApk {
+    param([string]$ManifestPath, [string]$OutName, [string]$FlatZip)
+    $unaligned = Join-Path $tmp ("unaligned_" + $OutName)
+    $aligned = Join-Path $tmp ("aligned_" + $OutName)
+    $tmpOut = Join-Path $tmp $OutName
+    $finalOut = Join-Path $commonDir $OutName
+
+    Invoke-Checked "$bt\aapt2.exe" @('link', '-o', $unaligned, '-I', $plat, '--manifest', $ManifestPath, '--min-sdk-version', '31', '--target-sdk-version', '35', $FlatZip)
+    Invoke-Checked "$bt\zipalign.exe" @('-f', '-p', '4', $unaligned, $aligned)
+    Invoke-Checked "$bt\apksigner.bat" @('sign', '--ks', $ks, '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', $tmpOut, $aligned)
+    Invoke-Checked "$bt\apksigner.bat" @('verify', $tmpOut)
+    Move-Item -Force $tmpOut $finalOut
+    Remove-Item "$finalOut.idsig", "$tmpOut.idsig" -Force -ErrorAction SilentlyContinue
+    Write-Host "Built: $finalOut ($((Get-Item $finalOut).Length) bytes)"
+}
+
 New-Item -ItemType Directory -Force -Path $commonDir, $distDir, $tmp | Out-Null
 try {
-    # 1. Build SoftapOverlay.apk from overlay-src/
-    $flatZip = Join-Path $tmp 'res.zip'
-    $unalignedApk = Join-Path $tmp 'unaligned.apk'
-    $alignedApk = Join-Path $tmp 'aligned.apk'
-    $outApk = Join-Path $commonDir 'SoftapOverlay.apk'
-    $tmpOutApk = Join-Path $tmp 'SoftapOverlay.apk'
-
-    Invoke-Checked "$bt\aapt2.exe" @('compile', '--dir', (Join-Path $ovlSrc 'res'), '-o', $flatZip)
-    Invoke-Checked "$bt\aapt2.exe" @('link', '-o', $unalignedApk, '-I', $plat, '--manifest', (Join-Path $ovlSrc 'AndroidManifest.xml'), $flatZip)
-    Invoke-Checked "$bt\zipalign.exe" @('-f', '-p', '4', $unalignedApk, $alignedApk)
-
     if (-not (Test-Path $ks)) {
         $ErrorActionPreference = 'Continue'
         & keytool -genkey -keystore $ks -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=DuyWiFi5GFull,O=Doanduy09,C=VN" 2>$null
@@ -36,10 +41,12 @@ try {
         $ErrorActionPreference = 'Stop'
         if ($rc -ne 0 -or -not (Test-Path $ks)) { throw "Failed to generate $ks" }
     }
-    Invoke-Checked "$bt\apksigner.bat" @('sign', '--ks', $ks, '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', $tmpOutApk, $alignedApk)
-    Invoke-Checked "$bt\apksigner.bat" @('verify', $tmpOutApk)
-    Move-Item -Force $tmpOutApk $outApk
-    Remove-Item "$outApk.idsig", "$tmpOutApk.idsig" -Force -ErrorAction SilentlyContinue
+
+    # 1. Build both SoftapOverlay.apk (b5q verified bind-mount) and DuySoftapOverlay.apk (additive priority=999 RRO)
+    $flatZip = Join-Path $tmp 'res.zip'
+    Invoke-Checked "$bt\aapt2.exe" @('compile', '--dir', (Join-Path $ovlSrc 'res'), '-o', $flatZip)
+    Build-OverlayApk -ManifestPath (Join-Path $ovlSrc 'AndroidManifest.xml') -OutName 'SoftapOverlay.apk' -FlatZip $flatZip
+    Build-OverlayApk -ManifestPath (Join-Path $ovlSrc 'AndroidManifest-additive.xml') -OutName 'DuySoftapOverlay.apk' -FlatZip $flatZip
 
     # 2. Enforce LF line endings on all module text files
     $lfFiles = @(
@@ -52,6 +59,13 @@ try {
         'action.sh',
         'uninstall.sh',
         'update.json',
+        'overlay-src\AndroidManifest.xml',
+        'overlay-src\AndroidManifest-additive.xml',
+        'overlay-src\res\values\bools.xml',
+        'overlay-src\res\values\integers.xml',
+        'tools\build_module.sh',
+        'tools\offline_smoke_test.sh',
+        'tools\on_device_verify.sh',
         'META-INF\com\google\android\update-binary',
         'META-INF\com\google\android\updater-script'
     )
@@ -70,16 +84,20 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $fs = [IO.File]::Open($outZip, [IO.FileMode]::Create)
-    $zip = New-Object System.IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
+    $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
         $includeItems = @('module.prop','sepolicy.rule','config.conf','customize.sh','post-fs-data.sh','service.sh','action.sh','uninstall.sh','META-INF','common','devices')
         foreach ($item in $includeItems) {
             $full = Join-Path $root $item
             if (-not (Test-Path $full)) { continue }
-            $files = if ((Get-Item $full) -is [IO.DirectoryInfo]) { Get-ChildItem $full -Recurse -File } else { @(Get-Item $full) }
+            $files = if ((Get-Item $full) -is [IO.DirectoryInfo]) {
+                Get-ChildItem $full -Recurse -File | Where-Object { $_.Extension -ne '.idsig' }
+            } else {
+                @(Get-Item $full)
+            }
             foreach ($f in $files) {
                 $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
-                $entry = $zip.CreateEntry($rel, [IO.Compression.CompressionLevel]::Optimal)
+                $entry = $zip.CreateEntry($rel, [System.IO.Compression.CompressionLevel]::Optimal)
                 $es = $entry.Open()
                 try {
                     $bytes = [IO.File]::ReadAllBytes($f.FullName)
@@ -94,7 +112,6 @@ try {
         $fs.Dispose()
     }
 
-    Write-Host "Built: $outApk ($((Get-Item $outApk).Length) bytes)"
     Write-Host "Built: $outZip ($((Get-Item $outZip).Length) bytes)"
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

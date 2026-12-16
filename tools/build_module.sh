@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux build for DuyWiFi5GFull (SoftapOverlay + Magisk/KernelSU zip)
+# Linux build for DuyWiFi5GFull (SoftapOverlay + DuySoftapOverlay + Magisk/KernelSU zip)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMMON="$ROOT/common"
@@ -13,9 +13,10 @@ find_android_jar() {
   local c
   for c in \
     "${ANDROID_JAR:-}" \
-    /tmp/android-plat/extracted/android-34/android.jar \
     "$HOME/Android/Sdk/platforms/android-35/android.jar" \
     "$HOME/Android/Sdk/platforms/android-34/android.jar" \
+    /tmp/android-plat/extracted/android-35/android.jar \
+    /tmp/android-plat/extracted/android-34/android.jar \
     /usr/lib/android-sdk/platforms/android-*/android.jar
   do
     [ -n "$c" ] && [ -f "$c" ] && { echo "$c"; return 0; }
@@ -31,30 +32,38 @@ need zip
 need python3
 
 ANDROID_JAR="$(find_android_jar)" || {
-  echo "No android.jar found. Set ANDROID_JAR=... (API 34+)" >&2
+  echo "No android.jar found. Set ANDROID_JAR=... (API 35)" >&2
   exit 1
 }
 
 mkdir -p "$COMMON" "$DIST"
-FLAT="$TMP/res.zip"
-UNALIGNED="$TMP/unaligned.apk"
-ALIGNED="$TMP/aligned.apk"
-OUT_APK="$COMMON/SoftapOverlay.apk"
-
-aapt2 compile --dir "$OVL_SRC/res" -o "$FLAT"
-aapt2 link -o "$UNALIGNED" -I "$ANDROID_JAR" \
-  --manifest "$OVL_SRC/AndroidManifest.xml" \
-  --min-sdk-version 31 --target-sdk-version 34 "$FLAT"
-zipalign -f -p 4 "$UNALIGNED" "$ALIGNED"
-
 if [ ! -f "$KS" ]; then
   keytool -genkey -keystore "$KS" -storepass android -alias androiddebugkey \
     -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
     -dname 'CN=DuyWiFi5GFull,O=Doanduy09,C=VN'
 fi
-apksigner sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT_APK" "$ALIGNED"
-apksigner verify "$OUT_APK"
+
+FLAT="$TMP/res.zip"
+aapt2 compile --dir "$OVL_SRC/res" -o "$FLAT"
+
+build_apk() {
+  local manifest="$1" out_name="$2"
+  local unaligned="$TMP/unaligned_${out_name}"
+  local aligned="$TMP/aligned_${out_name}"
+  local out_apk="$COMMON/$out_name"
+  aapt2 link -o "$unaligned" -I "$ANDROID_JAR" \
+    --manifest "$manifest" \
+    --min-sdk-version 31 --target-sdk-version 35 "$FLAT"
+  zipalign -f -p 4 "$unaligned" "$aligned"
+  apksigner sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+    --out "$out_apk" "$aligned"
+  apksigner verify "$out_apk"
+  rm -f "${out_apk}.idsig"
+  echo "Built: $out_apk ($(wc -c < "$out_apk") bytes)"
+}
+
+build_apk "$OVL_SRC/AndroidManifest.xml" "SoftapOverlay.apk"
+build_apk "$OVL_SRC/AndroidManifest-additive.xml" "DuySoftapOverlay.apk"
 
 # Enforce LF on module text files
 python3 - <<PY
@@ -63,6 +72,9 @@ root = Path("$ROOT")
 files = [
   "module.prop","sepolicy.rule","config.conf","customize.sh","post-fs-data.sh",
   "service.sh","action.sh","uninstall.sh","update.json",
+  "overlay-src/AndroidManifest.xml","overlay-src/AndroidManifest-additive.xml",
+  "overlay-src/res/values/bools.xml","overlay-src/res/values/integers.xml",
+  "tools/build_module.sh","tools/offline_smoke_test.sh","tools/on_device_verify.sh",
   "META-INF/com/google/android/update-binary","META-INF/com/google/android/updater-script",
 ]
 for rel in files:
@@ -84,5 +96,4 @@ rm -f "$OUT_ZIP"
 )
 rm -f "$COMMON"/*.idsig
 
-echo "Built: $OUT_APK ($(wc -c < "$OUT_APK") bytes)"
 echo "Built: $OUT_ZIP ($(wc -c < "$OUT_ZIP") bytes)"

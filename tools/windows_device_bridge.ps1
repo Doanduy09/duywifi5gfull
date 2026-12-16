@@ -1,5 +1,5 @@
 # Run on the Windows PC that has the phone on USB.
-# Collects on-device module status for cloud-agent review.
+# Collects on-device module status cleanly using LF line endings for Android sh.
 $ErrorActionPreference = 'Stop'
 $adb = Get-Command adb -ErrorAction SilentlyContinue
 if (-not $adb) {
@@ -14,6 +14,7 @@ if (-not $devs) { throw 'No authorized device. Unlock phone, allow USB debugging
 Write-Host "Devices:`n$($devs -join "`n")"
 $out = Join-Path $PSScriptRoot 'device_verify_out.txt'
 $script = @'
+#!/system/bin/sh
 MOD=/data/adb/modules/duywifi5gfull
 echo "======== DuyWiFi5GFull on-device verify ========"
 echo "device=$(getprop ro.product.model) $(getprop ro.product.device) sdk=$(getprop ro.build.version.sdk)"
@@ -28,6 +29,7 @@ echo "hostapd_stock_stamp=$(cat $MOD/files/hostapd.stock_sha256 2>/dev/null)"
 echo "hostapd_live=$(sha256sum /vendor/bin/hw/hostapd 2>/dev/null)"
 echo "hostapd_mod=$(sha256sum $MOD/files/hostapd 2>/dev/null)"
 echo "semwifi_stamp=$(cat $MOD/files/semwifi-service.stock_sha256 2>/dev/null)"
+echo "ini_stamp=$(cat $MOD/files/ini.stock_sha256 2>/dev/null) ignore_cac=$(cat $MOD/files/ini.ignore_cac 2>/dev/null)"
 echo "---- props ----"
 echo "maxclient=$(getprop vendor.wifiap.maxclient) chip=$(settings get secure wifi_ap_chip_maxclient)"
 echo "psm=$(settings get global psm_5G_mode)"
@@ -38,8 +40,8 @@ echo "---- logs ----"
 echo "======== done ========"
 '@
 $tmp = Join-Path $env:TEMP 'duywifi_on_device_verify.sh'
-Set-Content -Path $tmp -Value $script -Encoding Ascii
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText($tmp, ($script -replace "`r`n?", "`n") + "`n", $utf8NoBom)
 & $adb push $tmp /data/local/tmp/on_device_verify.sh | Out-Null
 & $adb shell "su -c 'sh /data/local/tmp/on_device_verify.sh'" | Tee-Object -FilePath $out
 Write-Host "`nSaved: $out"
-Write-Host "Paste that file contents back into the Cursor chat so the agent can review."

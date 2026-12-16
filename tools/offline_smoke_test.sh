@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline smoke tests (no device) for DuyWiFi5GFull
+# Offline smoke tests (no device) for DuyWiFi5GFull v1.5.0
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
@@ -8,111 +8,101 @@ FAIL=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAIL=1; }
 
-# 1) Softap overlay — AOSP spelling Sofap + true
-if strings "$ROOT/common/SoftapOverlay.apk" | grep -q 'config_wifiSofapClientForceDisconnectSupported'; then
-  pass "SoftapOverlay has AOSP Sofap bool name"
-else
-  fail "SoftapOverlay missing AOSP Sofap bool"
-fi
-if strings "$ROOT/common/SoftapOverlay.apk" | grep -q 'config_wifiSoftapClientForceDisconnectSupported'; then
-  fail "SoftapOverlay has wrong Softap spelling (must be Sofap)"
-else
-  pass "wrong Softap spelling absent"
-fi
+# 1) SoftapOverlay + DuySoftapOverlay APKs — AOSP spelling Sofap + true (avoid SIGPIPE under pipefail; handle UTF-16LE)
+for apk in SoftapOverlay.apk DuySoftapOverlay.apk; do
+  [ -f "$ROOT/common/$apk" ] && pass "$apk present" || { fail "$apk missing"; continue; }
+  arsc_txt=$(unzip -p "$ROOT/common/$apk" resources.arsc 2>/dev/null | tr -d '\0' | tr -cd '[:print:]\n' || true)
+  printf '%s\n' "$arsc_txt" | grep -q 'config_wifiSofapClientForceDisconnectSupported' \
+    && pass "$apk has AOSP Sofap bool name" || fail "$apk missing AOSP Sofap bool"
+  ! printf '%s\n' "$arsc_txt" | grep -q 'config_wifiSoftapClientForceDisconnectSupported' \
+    && pass "$apk wrong Softap spelling absent" || fail "$apk has wrong Softap spelling"
+done
+duy_arsc=$(unzip -p "$ROOT/common/DuySoftapOverlay.apk" resources.arsc 2>/dev/null | tr -d '\0' | tr -cd '[:print:]\n' || true)
+printf '%s\n' "$duy_arsc" | grep -q 'com.doanduy.wifi.softap.overlay' \
+  && pass "DuySoftapOverlay has unique additive package" || fail "DuySoftapOverlay package"
 grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-src/res/values/bools.xml" \
   && pass "Sofap bool default true" || fail "Sofap bool must be true"
 
-# 2) Module metadata
-grep -q '^version=v1.4.2$' "$ROOT/module.prop" && pass "module.prop v1.4.2" || fail "module.prop version"
-grep -q '"versionCode": 142' "$ROOT/update.json" && pass "update.json 142" || fail "update.json"
+# 2) Module metadata & config parity
+VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
+VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
+[ "$VER" = "v1.5.0" ] && [ "$VCODE" = "150" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
+  && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=US$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=US" || fail "WIFI_COUNTRY"
 grep -q '^IGNORE_CAC=1$' "$ROOT/config.conf" && pass "default IGNORE_CAC=1" || fail "IGNORE_CAC"
+grep -q '^RPS_PROFILE=balanced$' "$ROOT/config.conf" && pass "default RPS_PROFILE=balanced" || fail "RPS_PROFILE"
 
-# 3) Stamp helpers: stock vs patch separation (simulate customize logic)
-is_b5q_hostapd_stock() {
-  case "$1" in
-    88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa|\
-    c99b98af52828d4a1c24d9af06d48774e3d52024e26caf88003851bbe5afe574) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-is_b5q_hostapd_patch() {
-  case "$1" in
-    55e4b60282c86a6898108d42c3b57c99c17188aa786d91c8e37825ae4ac56698|\
-    950a97c90328689811a4e23f70a855009920287007789fb0dd67bfb8569c1706) return 0 ;;
-    *) return 1 ;;
-  esac
-}
+# 3) Stamp helpers: stock vs patch separation
+sed -n '/^is_b5q_hostapd_stock()/,/^}/p; /^is_b5q_hostapd_patch()/,/^}/p; /^stamp_stock_hash()/,/^}/p' \
+  "$ROOT/customize.sh" > "$TMP/stamps.sh"
 PATCH_H=$(sha256sum "$ROOT/devices/b5q/hostapd" | awk '{print $1}')
-is_b5q_hostapd_patch "$PATCH_H" && pass "shipped hostapd is known patch hash" || fail "hostapd patch hash"
-is_b5q_hostapd_stock "$PATCH_H" && fail "patch must not be classified stock" || pass "patch not in stock list"
+STOCK_H=88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa
+sh -c ". '$TMP/stamps.sh'
+  is_b5q_hostapd_patch '$PATCH_H' || exit 1
+  is_b5q_hostapd_stock '$PATCH_H' && exit 2
+  echo '$STOCK_H' > '$TMP/old_stamp'
+  stamp_stock_hash '$TMP/new_stamp' '$PATCH_H' '$TMP/old_stamp' hostapd
+  grep -qx '$STOCK_H' '$TMP/new_stamp' || exit 3
+  echo '$PATCH_H' > '$TMP/poison_stamp'
+  stamp_stock_hash '$TMP/clean_stamp' '$PATCH_H' '$TMP/poison_stamp' hostapd
+  [ ! -f '$TMP/clean_stamp' ] || exit 4
+" && pass "b5q stock/patch stamp separation & poison rejection" || fail "stamp helpers"
 
-# Dirty update: current=patch, old stamp=stock → stamp preserved
-STOCK=88ae9cbee8cdb2dce2bf6890acd62509f6a168726fe6116070fbfb10b504f3fa
-echo "$STOCK" > "$TMP/old_stamp"
-CUR=$PATCH_H
-if is_b5q_hostapd_stock "$CUR"; then
-  echo "$CUR" > "$TMP/new_stamp"
-elif is_b5q_hostapd_stock "$(cat "$TMP/old_stamp")"; then
-  cat "$TMP/old_stamp" > "$TMP/new_stamp"
-else
-  rm -f "$TMP/new_stamp"
-fi
-grep -qx "$STOCK" "$TMP/new_stamp" && pass "dirty-update preserves stock stamp" || fail "dirty stamp"
+# 4) INI patcher: POSIX [[:blank:]], CRLF, tab-indented key, unrelated 't' key, multi-END
+sed -n '/^patch_wcnss_ini()/,/^}/p' "$ROOT/customize.sh" > "$TMP/ini_fn.sh"
+printf 'gVhtChannelWidth=2\r\n\tgIgnoreCAC=0\r\ntgSoftApMaxPeers=10\r\nEND\r\n# trailing\r\nEND\r\n' > "$TMP/raw.ini"
+sh -c ". '$TMP/ini_fn.sh'; patch_wcnss_ini '$TMP/raw.ini' '$TMP/out.ini' 1"
+[ "$(grep -c '^gIgnoreCAC=1$' "$TMP/out.ini")" -eq 1 ] && \
+  [ "$(grep -c '^tgSoftApMaxPeers=10$' "$TMP/out.ini")" -eq 1 ] && \
+  ! grep -q 'gIgnoreCAC=0' "$TMP/out.ini" \
+  && pass "INI patcher handles CRLF, tabs, t-prefixed keys, and multi-END once" || fail "INI patcher"
 
-# Poisoned stamp recovery at boot: live stock + bad expect → remount OK
-EXPECT_BAD=$PATCH_H
-STOCK_H=$STOCK
-HOSTAPD_OK=0
-if [ -n "$EXPECT_BAD" ] && is_b5q_hostapd_stock "$EXPECT_BAD" && [ "$STOCK_H" = "$EXPECT_BAD" ]; then
-  HOSTAPD_OK=1
-elif is_b5q_hostapd_stock "$STOCK_H"; then
-  HOSTAPD_OK=1
-fi
-[ "$HOSTAPD_OK" = "1" ] && pass "poisoned stamp recovers via live stock" || fail "poison recover"
+# 5) Pure-POSIX compute_rps_mask (zero awk, accurate on SM8550/SM8650/SM8750/Exynos2400)
+sed -n '/^compute_rps_mask()/,/^}/p' "$ROOT/service.sh" > "$TMP/rps_fn.sh"
+check_rps() {
+  local name="$1" prof="$2" expect="$3" freqs="$4"
+  local sd="$TMP/cpu_$name" idx=0 f
+  mkdir -p "$sd"
+  for f in $freqs; do
+    mkdir -p "$sd/cpu$idx/cpufreq"
+    echo "$f" > "$sd/cpu$idx/cpufreq/cpuinfo_max_freq"
+    echo 1 > "$sd/cpu$idx/online"
+    idx=$((idx + 1))
+  done
+  sed "s|/sys/devices/system/cpu/|$sd/|g" "$TMP/rps_fn.sh" > "$sd/fn.sh"
+  local got
+  got=$(sh -c ". '$sd/fn.sh'; compute_rps_mask '$prof'")
+  [ "$got" = "$expect" ] && pass "RPS $name/$prof = 0x$got" || fail "RPS $name/$prof expected 0x$expect got 0x$got"
+}
+check_rps sm8550 balanced 06 "2016000 2016000 2016000 2803200 2803200 2803200 2803200 3360000"
+check_rps sm8550 performance 1e "2016000 2016000 2016000 2803200 2803200 2803200 2803200 3360000"
+check_rps sm8650 balanced 0e "2265600 2265600 2956800 2956800 3148800 3148800 3148800 3398400"
+check_rps sm8750 balanced 3e "3532800 3532800 3532800 3532800 3532800 3532800 4473600 4473600"
+check_rps ex2400 balanced 0e "1958400 1958400 1958400 1958400 2592000 2592000 2592000 2900000 2900000 3206400"
 
-# Real mismatch (OTA ROM) still skips
-STOCK_H=deadbeef
-HOSTAPD_OK=0
-EXPECT_H=$STOCK
-if [ -n "$EXPECT_H" ] && is_b5q_hostapd_stock "$EXPECT_H" && [ "$STOCK_H" = "$EXPECT_H" ]; then
-  HOSTAPD_OK=1
-elif is_b5q_hostapd_stock "$STOCK_H"; then
-  HOSTAPD_OK=1
-fi
-[ "$HOSTAPD_OK" = "0" ] && pass "unknown ROM SHA still skips" || fail "unknown should skip"
-
-# 4) INI IGNORE_CAC injection
-cat > "$TMP/ini" <<'EOF'
-gVhtChannelWidth=2
-gIgnoreCAC=0
-END
-EOF
-sed -i '/^[ \t]*gVhtChannelWidth[ \t]*=/d; /^[ \t]*gIgnoreCAC[ \t]*=/d' "$TMP/ini"
-TUNED_KEYS=$'gVhtChannelWidth=3\ngIgnoreCAC=1'
-awk -v ins="$TUNED_KEYS" '/^[ \t]*END[ \t]*$/{ gsub(/\\n/, "\n", ins); print ins } { print }' \
-  "$TMP/ini" > "$TMP/ini.out"
-grep -q '^gIgnoreCAC=1$' "$TMP/ini.out" && pass "INI IgnoreCAC=1" || fail "INI IgnoreCAC"
-
-# 5) Zip integrity
+# 6) Zip integrity & parity with repo
 ZIP="$ROOT/dist/duywifi5gfull.zip"
 if [ -f "$ZIP" ]; then
-  unzip -l "$ZIP" | grep -q 'common/SoftapOverlay.apk' && pass "zip has SoftapOverlay" || fail "zip Softap"
+  unzip -l "$ZIP" | grep -q 'common/SoftapOverlay.apk' && pass "zip has SoftapOverlay.apk" || fail "zip SoftapOverlay"
+  unzip -l "$ZIP" | grep -q 'common/DuySoftapOverlay.apk' && pass "zip has DuySoftapOverlay.apk" || fail "zip DuySoftapOverlay"
   unzip -p "$ZIP" config.conf | grep -q '^WIFI_COUNTRY=US$' && pass "zip config US" || fail "zip config"
-  unzip -p "$ZIP" module.prop | grep -q '^version=v1.4.2$' && pass "zip version 1.4.2" || fail "zip version"
+  unzip -p "$ZIP" module.prop | grep -q "^version=${VER}$" && pass "zip version $VER" || fail "zip version"
   ! unzip -l "$ZIP" | grep -q '\.idsig' && pass "zip has no idsig" || fail "zip idsig"
 else
   fail "dist zip missing"
 fi
 
-# 6) Shell syntax
-for f in customize.sh post-fs-data.sh service.sh action.sh uninstall.sh; do
+# 7) Shell syntax + LF check
+for f in customize.sh post-fs-data.sh service.sh action.sh uninstall.sh tools/on_device_verify.sh; do
   sh -n "$ROOT/$f" && pass "syntax $f" || fail "syntax $f"
+  ! grep -q $'\r' "$ROOT/$f" && pass "LF $f" || fail "CRLF detected in $f"
 done
 
-# 7) customize defines stamp helpers
-grep -q 'is_b5q_hostapd_stock' "$ROOT/customize.sh" && pass "customize stock helper" || fail "customize helper"
-grep -q 'stamp_stock_hash' "$ROOT/customize.sh" && pass "customize stamp_stock_hash" || fail "stamp fn"
-grep -q 'mount_skip.log' "$ROOT/post-fs-data.sh" && pass "mount_skip.log" || fail "mount_skip"
+# 8) Key guards present
+grep -q 'acquire_lock' "$ROOT/service.sh" && pass "service mutex lock" || fail "mutex lock"
+grep -q 'kill -TERM -' "$ROOT/service.sh" && pass "service PGID kill" || fail "PGID kill"
+grep -q 'ini.stock_sha256' "$ROOT/post-fs-data.sh" && pass "post-fs-data OTA INI refresh" || fail "OTA INI refresh"
+grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

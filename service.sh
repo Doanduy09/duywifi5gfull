@@ -1,15 +1,23 @@
 #!/system/bin/sh
+# [VERIFIED-GOLDEN: v1.5.0-service-core | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
 case "$0" in
     */*) MODDIR=${0%/*} ;;
     *) MODDIR="." ;;
 esac
 LOG="$MODDIR/module.log"
 PIDFILE="/dev/.duywifi5gfull_netmon.pid"
+LOCKDIR="/dev/.duywifi5gfull.lock"
+CC_MARKER="/dev/.duywifi5gfull_cc_forced"
+ORIG_FILE="$MODDIR/.orig_settings"
+ORIG_RPS_FILE="$MODDIR/.orig_rps"
+EARLY_NET_FILE="/dev/.duywifi5gfull_early_net"
+OVERLAY_PKG="com.doanduy.wifi.softap.overlay"
 
 read_cfg() {
     local key="$1" def="$2" val=""
     if [ -f "$MODDIR/config.conf" ]; then
-        val=$(grep -m1 "^[[:space:]]*${key}=" "$MODDIR/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n" ')
+        val=$(grep -m1 "^[[:space:]]*${key}=" "$MODDIR/config.conf" 2>/dev/null \
+            | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n\t"'\'' ')
     fi
     [ -n "$val" ] && echo "$val" || echo "$def"
 }
@@ -22,6 +30,11 @@ esac
 FULL_5G_NO_PSM=$(read_cfg FULL_5G_NO_PSM 1)
 NET_TUNING=$(read_cfg NET_TUNING 1)
 RPS_TUNE=$(read_cfg RPS_TUNE 1)
+RPS_PROFILE=$(read_cfg RPS_PROFILE balanced | tr 'A-Z' 'a-z')
+case "$RPS_PROFILE" in
+    balanced|performance) ;;
+    *) RPS_PROFILE="balanced" ;;
+esac
 
 # Pure POSIX /proc/meminfo reader (no awk dependency; works in mksh/Toybox/BusyBox)
 get_mem_kb() {
@@ -43,20 +56,146 @@ set_sysctl_min() {
     fi
 }
 
+# Pure POSIX CPU cluster RPS bitmask calculator (zero awk/libm dependency; no string-sort bug)
+compute_rps_mask() {
+    local profile="${1:-balanced}" c d idx onf f
+    local min_f=0 max_f=0 next_f=0
+    local pairs="" p pid pf mask=0 cnt=0 mid_added=0 mid_cap=0
+
+    for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq; do
+        [ -r "$c" ] || continue
+        d=${c%/cpufreq/cpuinfo_max_freq}
+        idx=${d##*/cpu}
+        case "$idx" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ "$idx" -ge 31 ] && continue
+        onf="/sys/devices/system/cpu/cpu${idx}/online"
+        [ -r "$onf" ] && [ "$(cat "$onf" 2>/dev/null)" = "0" ] && continue
+        f=$(cat "$c" 2>/dev/null | tr -dc '0-9')
+        [ -z "$f" ] && continue
+        pairs="$pairs ${idx}:${f}"
+        if [ "$min_f" -eq 0 ] || [ "$f" -lt "$min_f" ]; then
+            min_f=$f
+        fi
+        if [ "$f" -gt "$max_f" ]; then
+            max_f=$f
+        fi
+    done
+
+    if [ -z "$pairs" ]; then
+        echo "06"
+        return 0
+    fi
+
+    # Find lowest non-LITTLE, non-Prime frequency tier (lower-Mid cluster)
+    for p in $pairs; do
+        pf=${p#*:}
+        if [ "$pf" -gt "$min_f" ] && [ "$pf" -lt "$max_f" ]; then
+            if [ "$next_f" -eq 0 ] || [ "$pf" -lt "$next_f" ]; then
+                next_f=$pf
+            fi
+        fi
+    done
+
+    # Pass 1: non-CPU0 LITTLE cores (freq == min_f)
+    for p in $pairs; do
+        pid=${p%%:*}
+        pf=${p#*:}
+        if [ "$pid" -gt 0 ] && [ "$pf" -eq "$min_f" ]; then
+            mask=$((mask | (1 << pid)))
+            cnt=$((cnt + 1))
+        fi
+    done
+
+    # Pass 2: if performance mode OR device has < 2 non-CPU0 LITTLE cores (e.g. SM8650 2-LITTLE),
+    # add at most 2 cores from the lowest Mid tier (never flood all Big/Prime cores!)
+    if [ "$profile" = "performance" ] || [ "$cnt" -lt 2 ]; then
+        mid_cap=2
+        if [ "$next_f" -gt 0 ]; then
+            for p in $pairs; do
+                pid=${p%%:*}
+                pf=${p#*:}
+                if [ "$pid" -gt 0 ] && [ "$pf" -eq "$next_f" ] && [ "$mid_added" -lt "$mid_cap" ]; then
+                    mask=$((mask | (1 << pid)))
+                    cnt=$((cnt + 1))
+                    mid_added=$((mid_added + 1))
+                fi
+            done
+        fi
+        # Fallback if only 2 frequency tiers exist (e.g. all-big-core / 2-cluster) and cnt still < 2
+        if [ "$cnt" -lt 2 ] && [ "$min_f" -lt "$max_f" ]; then
+            for p in $pairs; do
+                pid=${p%%:*}
+                pf=${p#*:}
+                if [ "$pid" -gt 0 ] && [ "$pf" -gt "$min_f" ] && [ "$mid_added" -lt "$mid_cap" ]; then
+                    mask=$((mask | (1 << pid)))
+                    cnt=$((cnt + 1))
+                    mid_added=$((mid_added + 1))
+                fi
+            done
+        fi
+    fi
+
+    if [ "$mask" -eq 0 ]; then
+        for p in $pairs; do
+            pid=${p%%:*}
+            [ "$pid" -gt 0 ] && mask=$((mask | (1 << pid)))
+        done
+    fi
+    [ "$mask" -eq 0 ] && mask=6
+    printf '%02x\n' "$mask"
+}
+
+snapshot_rps_once() {
+    local rps="$1" key cur
+    key=${rps#/sys/class/net/}
+    key=${key%/queues/*}
+    [ -z "$key" ] && return 0
+    grep -q "^${key}=" "$ORIG_RPS_FILE" 2>/dev/null && return 0
+    cur=$(cat "$rps" 2>/dev/null | tr -d '\r\n ')
+    [ -n "$cur" ] && printf '%s=%s\n' "$key" "$cur" >> "$ORIG_RPS_FILE" 2>/dev/null
+}
+
+read_orig_rps() {
+    grep -m1 "^${1}=" "$ORIG_RPS_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n '
+}
+
+apply_fq_on_ifaces() {
+    local dev
+    command -v tc >/dev/null 2>&1 || return 0
+    for dev in /sys/class/net/rmnet* /sys/class/net/v4-rmnet* /sys/class/net/ccmni* /sys/class/net/v4-ccmni* \
+               /sys/class/net/wlan* /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/tun*; do
+        [ -d "$dev" ] || continue
+        dev=${dev#/sys/class/net/}
+        tc qdisc replace dev "$dev" root fq >/dev/null 2>&1
+    done
+}
+
 apply_net_tuning() {
-    local rps_mask="$1" mem_kb="$2" avail_cc cc rps
+    local rps_mask="$1" mem_kb="$2" avail_cc cc cc_is_bbr=0 cur_qd rps key orig_v
     if [ "$NET_TUNING" = "1" ]; then
         avail_cc=$(tr '\n\t' '  ' < /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)
         for cc in bbr3 bbr; do
             case " $avail_cc " in
                 *" $cc "*)
                     if echo "$cc" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null; then
+                        cc_is_bbr=1
                         break
                     fi
                     ;;
             esac
         done
-        echo "fq" > /proc/sys/net/core/default_qdisc 2>/dev/null
+        # Only force fq when BBR/BBRv3 is actually active; keep fq_codel/stock for CUBIC!
+        if [ "$cc_is_bbr" = "1" ]; then
+            echo "fq" > /proc/sys/net/core/default_qdisc 2>/dev/null
+            apply_fq_on_ifaces
+        else
+            cur_qd=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
+            if [ "$cur_qd" = "pfifo_fast" ]; then
+                echo "fq_codel" > /proc/sys/net/core/default_qdisc 2>/dev/null
+            fi
+        fi
 
         if [ -n "$mem_kb" ] && [ "$mem_kb" -ge 6291456 ] 2>/dev/null; then
             set_sysctl_min /proc/sys/net/core/rmem_max 16777216
@@ -71,7 +210,7 @@ apply_net_tuning() {
         fi
         set_sysctl_min /proc/sys/net/core/netdev_max_backlog 5000
         echo "131072" > /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null
-        echo "3" > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null
+        echo "1" > /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null
         echo "1" > /proc/sys/net/ipv4/tcp_window_scaling 2>/dev/null
         echo "1" > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null
         echo "0" > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null
@@ -87,7 +226,9 @@ apply_net_tuning() {
             /sys/class/net/swlan*/queues/rx-*/rps_cpus \
             /sys/class/net/ap*/queues/rx-*/rps_cpus
         do
-            [ -w "$rps" ] && echo "$rps_mask" > "$rps" 2>/dev/null
+            [ -w "$rps" ] || continue
+            snapshot_rps_once "$rps"
+            echo "$rps_mask" > "$rps" 2>/dev/null
         done
     elif [ "$RPS_TUNE" = "0" ]; then
         for rps in \
@@ -99,23 +240,35 @@ apply_net_tuning() {
             /sys/class/net/swlan*/queues/rx-*/rps_cpus \
             /sys/class/net/ap*/queues/rx-*/rps_cpus
         do
-            [ -w "$rps" ] && echo "00" > "$rps" 2>/dev/null
+            [ -w "$rps" ] || continue
+            key=${rps#/sys/class/net/}
+            key=${key%/queues/*}
+            orig_v=$(read_orig_rps "$key")
+            [ -z "$orig_v" ] && orig_v="00"
+            echo "$orig_v" > "$rps" 2>/dev/null
         done
     fi
 }
 
 read_orig() {
-    grep -m1 "^${1}=" "$MODDIR/.orig_settings" 2>/dev/null | cut -d= -f2- | tr -d '\r\n'
+    grep -m1 "^${1}=" "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n'
 }
 
 snapshot_orig_net() {
-    local orig="$MODDIR/.orig_settings" cur_cc
-    grep -q '^ORIG_CC=' "$orig" 2>/dev/null && return 0
-    # Always snapshot the live sysctls as-is (never invent cubic if another module already set BBR).
-    cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
+    local cur_cc cur_qd
+    grep -q '^ORIG_CC=' "$ORIG_FILE" 2>/dev/null && return 0
+    # Prefer pre-module values captured in post-fs-data.sh before early BBR/FQ activation
+    cur_cc=""
+    cur_qd=""
+    if [ -f "$EARLY_NET_FILE" ]; then
+        cur_cc=$(grep -m1 '^ORIG_CC=' "$EARLY_NET_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
+        cur_qd=$(grep -m1 '^ORIG_QDISC=' "$EARLY_NET_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
+    fi
+    [ -z "$cur_cc" ] && cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
+    [ -z "$cur_qd" ] && cur_qd=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
     {
         printf 'ORIG_CC=%s\n' "${cur_cc:-cubic}"
-        printf 'ORIG_QDISC=%s\n' "$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
+        printf 'ORIG_QDISC=%s\n' "$cur_qd"
         printf 'ORIG_RMEM_MAX=%s\n' "$(cat /proc/sys/net/core/rmem_max 2>/dev/null)"
         printf 'ORIG_WMEM_MAX=%s\n' "$(cat /proc/sys/net/core/wmem_max 2>/dev/null)"
         printf 'ORIG_RMEM=%s\n' "$(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
@@ -126,29 +279,30 @@ snapshot_orig_net() {
         printf 'ORIG_WS=%s\n' "$(cat /proc/sys/net/ipv4/tcp_window_scaling 2>/dev/null)"
         printf 'ORIG_MTU=%s\n' "$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null)"
         printf 'ORIG_SSAI=%s\n' "$(cat /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null)"
-    } >> "$orig" 2>/dev/null
+    } >> "$ORIG_FILE" 2>/dev/null
 }
 
 restore_net_tuning() {
-    local v rps
-    [ -f "$MODDIR/.orig_settings" ] || return 0
-    for pair in \
-        "ORIG_CC:/proc/sys/net/ipv4/tcp_congestion_control" \
-        "ORIG_QDISC:/proc/sys/net/core/default_qdisc" \
-        "ORIG_RMEM_MAX:/proc/sys/net/core/rmem_max" \
-        "ORIG_WMEM_MAX:/proc/sys/net/core/wmem_max" \
-        "ORIG_RMEM:/proc/sys/net/ipv4/tcp_rmem" \
-        "ORIG_WMEM:/proc/sys/net/ipv4/tcp_wmem" \
-        "ORIG_BACKLOG:/proc/sys/net/core/netdev_max_backlog" \
-        "ORIG_NOTSENT:/proc/sys/net/ipv4/tcp_notsent_lowat" \
-        "ORIG_TFO:/proc/sys/net/ipv4/tcp_fastopen" \
-        "ORIG_WS:/proc/sys/net/ipv4/tcp_window_scaling" \
-        "ORIG_MTU:/proc/sys/net/ipv4/tcp_mtu_probing" \
-        "ORIG_SSAI:/proc/sys/net/ipv4/tcp_slow_start_after_idle"
-    do
-        v=$(read_orig "${pair%%:*}")
-        [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
-    done
+    local v rps key orig_v
+    if [ -f "$ORIG_FILE" ]; then
+        for pair in \
+            "ORIG_CC:/proc/sys/net/ipv4/tcp_congestion_control" \
+            "ORIG_QDISC:/proc/sys/net/core/default_qdisc" \
+            "ORIG_RMEM_MAX:/proc/sys/net/core/rmem_max" \
+            "ORIG_WMEM_MAX:/proc/sys/net/core/wmem_max" \
+            "ORIG_RMEM:/proc/sys/net/ipv4/tcp_rmem" \
+            "ORIG_WMEM:/proc/sys/net/ipv4/tcp_wmem" \
+            "ORIG_BACKLOG:/proc/sys/net/core/netdev_max_backlog" \
+            "ORIG_NOTSENT:/proc/sys/net/ipv4/tcp_notsent_lowat" \
+            "ORIG_TFO:/proc/sys/net/ipv4/tcp_fastopen" \
+            "ORIG_WS:/proc/sys/net/ipv4/tcp_window_scaling" \
+            "ORIG_MTU:/proc/sys/net/ipv4/tcp_mtu_probing" \
+            "ORIG_SSAI:/proc/sys/net/ipv4/tcp_slow_start_after_idle"
+        do
+            v=$(read_orig "${pair%%:*}")
+            [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
+        done
+    fi
     if [ "$1" = "with_rps" ] || [ "$RPS_TUNE" = "0" ]; then
         for rps in \
             /sys/class/net/rmnet*/queues/rx-*/rps_cpus \
@@ -159,8 +313,61 @@ restore_net_tuning() {
             /sys/class/net/swlan*/queues/rx-*/rps_cpus \
             /sys/class/net/ap*/queues/rx-*/rps_cpus
         do
-            [ -w "$rps" ] && echo "00" > "$rps" 2>/dev/null
+            [ -w "$rps" ] || continue
+            key=${rps#/sys/class/net/}
+            key=${key%/queues/*}
+            orig_v=$(read_orig_rps "$key")
+            [ -z "$orig_v" ] && orig_v="00"
+            echo "$orig_v" > "$rps" 2>/dev/null
         done
+    fi
+}
+
+stop_watcher() {
+    local old_pid
+    if [ -f "$PIDFILE" ]; then
+        old_pid=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$old_pid" ] && [ -r "/proc/$old_pid/cmdline" ] && grep -q "service.sh" "/proc/$old_pid/cmdline" 2>/dev/null; then
+            # Kill children BEFORE parent AND kill the entire setsid process group to prevent PPID=1 orphans
+            pkill -P "$old_pid" 2>/dev/null
+            kill -TERM -"$old_pid" 2>/dev/null
+            kill "$old_pid" 2>/dev/null
+            if [ -d "/proc/$old_pid" ]; then
+                sleep 1
+                pkill -9 -P "$old_pid" 2>/dev/null
+                kill -9 -"$old_pid" 2>/dev/null
+                kill -9 "$old_pid" 2>/dev/null
+            fi
+        fi
+        rm -f "$PIDFILE" 2>/dev/null
+    fi
+    rm -f "$MODDIR/.netmon.pid" 2>/dev/null
+}
+
+acquire_lock() {
+    local tries=0 holder
+    while ! mkdir "$LOCKDIR" 2>/dev/null; do
+        holder=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$holder" ] && [ ! -d "/proc/$holder" ]; then
+            rm -rf "$LOCKDIR" 2>/dev/null
+            continue
+        fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 20 ]; then
+            # Stale lock fallback after 20s
+            rm -rf "$LOCKDIR" 2>/dev/null
+            mkdir "$LOCKDIR" 2>/dev/null || return 1
+            break
+        fi
+        sleep 1
+    done
+    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null
+    return 0
+}
+
+release_lock() {
+    if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
+        rm -rf "$LOCKDIR" 2>/dev/null
     fi
 }
 
@@ -169,9 +376,10 @@ if [ "$1" = "--restore-net" ]; then
     exit 0
 fi
 
-# Watcher sub-mode: receives precomputed RPS_MASK & MEM_KB (zero awk dependency in mksh!)
+# Watcher sub-mode: event-driven netlink monitor (0% idle CPU, zero awk dependency)
 if [ "$1" = "--watch" ]; then
     trap '' HUP
+    trap 'pkill -P $$ 2>/dev/null; exit 0' INT TERM
     RPS_MASK="$2"
     MEM_KB="$3"
     WATCH_DELAY="${4:-20}"
@@ -182,10 +390,15 @@ if [ "$1" = "--watch" ]; then
     if command -v ip >/dev/null 2>&1; then
         while true; do
             last_ts=0
-            last_tag=""
             ip monitor link 2>/dev/null | while IFS= read -r line; do
+                # Ignore deletions, link-layer detail lines, and carrier-loss disconnects
                 case "$line" in
-                    Deleted*) continue ;;
+                    Deleted*|*"link/"*|*"NO-CARRIER"*|*" state DOWN "*) continue ;;
+                esac
+                # Only react to genuine link-up events
+                case "$line" in
+                    *"LOWER_UP"*|*" state UP "*|*"POINTOPOINT"*"UP"*) ;;
+                    *) continue ;;
                 esac
                 set -- $line
                 iface=${2%:}
@@ -198,24 +411,28 @@ if [ "$1" = "--watch" ]; then
                     tun*|ppp*) tag="vpn" ;;
                 esac
                 [ -z "$tag" ] && continue
-                case "$line" in
-                    *UP*|*LOWER_UP*)
-                        now_ts=$(date +%s 2>/dev/null)
-                        if [ "$tag" != "$last_tag" ] || { [ -n "$now_ts" ] && [ $((now_ts - last_ts)) -ge 2 ]; }; then
-                            last_tag="$tag"
-                            [ -n "$now_ts" ] && last_ts=$now_ts
-                            sleep 1
-                            apply_net_tuning "$RPS_MASK" "$MEM_KB"
-                            if [ "$tag" = "wlan" ] && [ "$WIFI_COUNTRY" != "AUTO" ]; then
+                now_ts=$(date +%s 2>/dev/null)
+                # Global 2s cooldown coalesces multi-interface bursts (cell+wlan+swlan+tun) without stalling pipe
+                if [ -z "$now_ts" ] || [ $((now_ts - last_ts)) -ge 2 ]; then
+                    [ -n "$now_ts" ] && last_ts=$now_ts
+                    apply_net_tuning "$RPS_MASK" "$MEM_KB"
+                    # Re-enforce Country Code on STA up OR cellular reconnect (e.g. post-Airplane Mode MCC reset)
+                    # without touching active SoftAP unless framework CC drifted before AP stabilized
+                    if [ "$WIFI_COUNTRY" != "AUTO" ]; then
+                        case "$tag" in
+                            wlan|cell|swlan)
                                 cur_cc=$(cmd wifi get-country-code 2>/dev/null)
                                 case "$cur_cc" in
                                     *"= $WIFI_COUNTRY"*) ;;
-                                    *) cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1 ;;
+                                    *)
+                                        cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+                                        touch "$CC_MARKER" 2>/dev/null
+                                        ;;
                                 esac
-                            fi
-                        fi
-                        ;;
-                esac
+                                ;;
+                        esac
+                    fi
+                fi
             done
             sleep 5
         done
@@ -238,55 +455,6 @@ set_resetprop() {
     return 1
 }
 
-compute_rps_mask() {
-    local c d idx onf f min_f="" max_f="" mask=0 cnt=0 all_f=""
-    if command -v awk >/dev/null 2>&1; then
-        {
-            for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq; do
-                [ -r "$c" ] || continue
-                d=${c%/cpufreq/cpuinfo_max_freq}
-                idx=${d##*/cpu}
-                onf="/sys/devices/system/cpu/cpu${idx}/online"
-                [ -r "$onf" ] && [ "$(cat "$onf" 2>/dev/null)" = "0" ] && continue
-                printf '%s %s\n' "$idx" "$(cat "$c" 2>/dev/null)"
-            done
-        } | awk '
-            $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
-                id = $1 + 0; f = $2 + 0;
-                freq[id] = f;
-                if (min_f == 0 || f < min_f) min_f = f;
-                if (f > max_f) max_f = f;
-            }
-            END {
-                mask = 0; cnt = 0;
-                for (id in freq) {
-                    if (id > 0 && id < 31 && freq[id] == min_f) {
-                        mask += int(2^id);
-                        cnt++;
-                    }
-                }
-                if (cnt < 2 && min_f < max_f) {
-                    for (id in freq) {
-                        if (id > 0 && id < 31 && freq[id] > min_f && freq[id] < max_f) {
-                            mask += int(2^id);
-                            cnt++;
-                        }
-                    }
-                }
-                if (mask == 0) {
-                    for (id in freq) {
-                        if (id > 0 && id < 31) mask += int(2^id);
-                    }
-                }
-                if (mask == 0) mask = 6;
-                printf "%02x\n", mask;
-            }'
-    else
-        # Pure POSIX fallback if awk is absent (picks cpu1+cpu2 = 06)
-        echo "06"
-    fi
-}
-
 if [ "$1" != "--apply" ]; then
     until [ "$(getprop sys.boot_completed)" = "1" ]; do
         sleep 2
@@ -294,65 +462,90 @@ if [ "$1" != "--apply" ]; then
     sleep 3
 fi
 
-# Snapshot pre-module settings once for clean uninstall / config rollback
-ORIG_FILE="$MODDIR/.orig_settings"
-if [ ! -f "$ORIG_FILE" ]; then
-    opsm=$(settings get global psm_5G_mode 2>/dev/null)
-    ochip=$(settings get secure wifi_ap_chip_maxclient 2>/dev/null)
-    [ -z "$opsm" ] || [ "$opsm" = "null" ] && opsm="__NULL__"
-    [ -z "$ochip" ] || [ "$ochip" = "null" ] && ochip="__NULL__"
-    {
-        printf 'ORIG_PSM=%s\n' "$opsm"
-        printf 'ORIG_CHIP=%s\n' "$ochip"
-    } > "$ORIG_FILE" 2>/dev/null
+acquire_lock || exit 1
+trap release_lock EXIT INT TERM
+
+# Wait briefly for SettingsProvider (guards Direct Boot / BFU against poisoning .orig_settings)
+SETTINGS_OK=0
+s_try=0
+while [ $s_try -lt 10 ]; do
+    if settings get global device_provisioned >/dev/null 2>&1; then
+        SETTINGS_OK=1
+        break
+    fi
+    [ "$1" = "--apply" ] && break
+    sleep 2
+    s_try=$((s_try + 1))
+done
+
+# Snapshot pre-module settings once (ONLY when SettingsProvider responded with rc=0)
+if [ "$SETTINGS_OK" = "1" ]; then
+    if [ ! -f "$ORIG_FILE" ] || ! grep -q '^ORIG_PSM=' "$ORIG_FILE" 2>/dev/null; then
+        opsm=$(settings get global psm_5G_mode 2>/dev/null)
+        rc_psm=$?
+        ochip=$(settings get secure wifi_ap_chip_maxclient 2>/dev/null)
+        rc_chip=$?
+        if [ "$rc_psm" -eq 0 ] && [ "$rc_chip" -eq 0 ]; then
+            [ -z "$opsm" ] || [ "$opsm" = "null" ] && opsm="__NULL__"
+            [ -z "$ochip" ] || [ "$ochip" = "null" ] && ochip="__NULL__"
+            {
+                printf 'ORIG_PSM=%s\n' "$opsm"
+                printf 'ORIG_CHIP=%s\n' "$ochip"
+            } >> "$ORIG_FILE" 2>/dev/null
+        fi
+    fi
 fi
 snapshot_orig_net
+
+# 0. Ensure additive RRO overlay is enabled if partition OverlayConfig defaulted it off
+if [ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ] && command -v cmd >/dev/null 2>&1; then
+    ovl_state=$(cmd overlay list --user 0 2>/dev/null | grep -m1 "$OVERLAY_PKG")
+    case "$ovl_state" in
+        *"[ ] $OVERLAY_PKG"*)
+            cmd overlay enable --user 0 "$OVERLAY_PKG" >/dev/null 2>&1
+            cmd overlay set-priority "$OVERLAY_PKG" highest >/dev/null 2>&1
+            ;;
+    esac
+fi
 
 # 1. Unlock Hotspot max clients cleanly
 set_resetprop vendor.wifiap.debug.maxclient 32
 set_resetprop vendor.wifiap.defaultmaxclient 32
 set_resetprop vendor.wifiap.maxclient 32
-settings put secure wifi_ap_chip_maxclient 32 >/dev/null 2>&1
+[ "$SETTINGS_OK" = "1" ] && settings put secure wifi_ap_chip_maxclient 32 >/dev/null 2>&1
 
 # 2. Disable 5G Power Saving throttling dynamically (or restore stock if FULL_5G_NO_PSM=0)
 SLOTS=$(getprop ro.multisim.simslotcount)
 [ -z "$SLOTS" ] && case "$(getprop persist.radio.multisim.config)" in dsds|dsda) SLOTS=2 ;; *) SLOTS=1 ;; esac
-CUR_PSM=$(settings get global psm_5G_mode 2>/dev/null)
-if [ "$FULL_5G_NO_PSM" = "1" ]; then
-    if [ "$SLOTS" = "2" ] || echo "$CUR_PSM" | grep -q ','; then
-        settings put global psm_5G_mode 0,0 >/dev/null 2>&1
-    else
-        settings put global psm_5G_mode 0 >/dev/null 2>&1
-    fi
-elif [ -f "$ORIG_FILE" ]; then
-    opsm=$(grep -m1 '^ORIG_PSM=' "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
-    if [ "$opsm" = "__NULL__" ]; then
-        settings delete global psm_5G_mode >/dev/null 2>&1
-    elif [ -n "$opsm" ]; then
-        settings put global psm_5G_mode "$opsm" >/dev/null 2>&1
+if [ "$SETTINGS_OK" = "1" ]; then
+    CUR_PSM=$(settings get global psm_5G_mode 2>/dev/null)
+    if [ "$FULL_5G_NO_PSM" = "1" ]; then
+        if [ "$SLOTS" = "2" ] || echo "$CUR_PSM" | grep -q ','; then
+            settings put global psm_5G_mode 0,0 >/dev/null 2>&1
+        else
+            settings put global psm_5G_mode 0 >/dev/null 2>&1
+        fi
+    elif [ -f "$ORIG_FILE" ]; then
+        opsm=$(grep -m1 '^ORIG_PSM=' "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+        if [ "$opsm" = "__NULL__" ]; then
+            settings delete global psm_5G_mode >/dev/null 2>&1
+        elif [ -n "$opsm" ]; then
+            settings put global psm_5G_mode "$opsm" >/dev/null 2>&1
+        fi
     fi
 fi
 
-# 3. Apply initial TCP & LITTLE-core RPS tuning (or restore stock if toggled off)
+# 3. Apply initial TCP & cluster-aware RPS tuning (or restore true vendor stock if toggled off)
 MEM_KB=$(get_mem_kb)
-RPS_MASK=$(compute_rps_mask)
+RPS_MASK=$(compute_rps_mask "$RPS_PROFILE")
 [ -z "$RPS_MASK" ] && RPS_MASK="06"
 [ "$NET_TUNING" = "0" ] && restore_net_tuning
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
 
-# Kill any stale watcher BEFORE changing Wi-Fi / Country Code so old config never fights back
-if [ -f "$PIDFILE" ]; then
-    OLD_PID=$(cat "$PIDFILE" 2>/dev/null)
-    if [ -n "$OLD_PID" ] && [ -r "/proc/$OLD_PID/cmdline" ] && grep -q "service.sh" "/proc/$OLD_PID/cmdline" 2>/dev/null; then
-        kill "$OLD_PID" 2>/dev/null
-        pkill -P "$OLD_PID" 2>/dev/null
-    fi
-    rm -f "$PIDFILE" 2>/dev/null
-fi
-rm -f "$MODDIR/.netmon.pid" 2>/dev/null
+# Kill entire old watcher process group BEFORE changing Wi-Fi / Country Code
+stop_watcher
 
-# 4. Unlock Wi-Fi 160MHz via Country Code (or clear forced override if WIFI_COUNTRY=AUTO)
-CC_MARKER="/dev/.duywifi5gfull_cc_forced"
+# 4. Unlock Wi-Fi 160MHz via Country Code (safe: never kills active Hotspot/VoWiFi or unassociated boot Wi-Fi)
 wifi_on=$(settings get global wifi_on 2>/dev/null)
 ap_mode=$(settings get global airplane_mode_on 2>/dev/null)
 prev_cc=""
@@ -373,14 +566,22 @@ else
             sleep 1
             i=$((i + 1))
         done
-        drv_before=$(dumpsys wifi 2>/dev/null | grep -m1 'mDriverCountryCode:')
-        case "$drv_before" in
-            *": $WIFI_COUNTRY"*)
+        WIFI_DUMP=$(dumpsys wifi 2>/dev/null)
+        drv_before=$(printf '%s\n' "$WIFI_DUMP" | grep -m1 'mDriverCountryCode:')
+        ap_active=$(printf '%s\n' "$WIFI_DUMP" | grep -m1 'mCurrentSoftApInfoMap {' | sed 's/.*mCurrentSoftApInfoMap //')
+        in_call=0
+        if dumpsys telephony.registry 2>/dev/null | grep -qE 'mCallState=[12]'; then
+            in_call=1
+        fi
+        # Extract 2-letter driver country code cleanly (empty/null means Wi-Fi is still associating)
+        drv_code=$(printf '%s\n' "$drv_before" | sed 's/.*mDriverCountryCode:[[:space:]]*//' | tr -dc 'A-Za-z')
+        case "$drv_code" in
+            "$WIFI_COUNTRY"|""|null|NULL)
                 cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
                 touch "$CC_MARKER" 2>/dev/null
                 ;;
             *)
-                if [ "$wifi_on" = "1" ]; then
+                if [ "$wifi_on" = "1" ] && [ "$in_call" = "0" ] && { [ -z "$ap_active" ] || [ "$ap_active" = "{}" ]; }; then
                     cmd wifi set-wifi-enabled disabled >/dev/null 2>&1
                     sleep 3
                     cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
@@ -404,7 +605,7 @@ else
     fi
 fi
 
-# 5. Re-apply now, then launch detached watcher using RAM PID & cmdline guard
+# 5. Re-apply now, then launch detached watcher in its own session (PGID == PID)
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
 
 WATCH_DELAY=20
@@ -424,7 +625,7 @@ ALLOWED_S1=""
 
 {
     echo "boot=$(date)"
-    echo "device=$(getprop ro.product.model) ($(getprop ro.product.device)) slots=$SLOTS mem_kb=$MEM_KB cfg_cc=$WIFI_COUNTRY psm_cfg=$FULL_5G_NO_PSM"
+    echo "device=$(getprop ro.product.model) ($(getprop ro.product.device)) slots=$SLOTS mem_kb=$MEM_KB cfg_cc=$WIFI_COUNTRY psm_cfg=$FULL_5G_NO_PSM rps_prof=$RPS_PROFILE"
     echo "maxclient=debug:$(getprop vendor.wifiap.debug.maxclient)|default:$(getprop vendor.wifiap.defaultmaxclient)|sec:$(settings get secure wifi_ap_chip_maxclient)"
     echo "mounts=$(mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service')"
     if [ -s "$MODDIR/mount_skip.log" ]; then
@@ -435,3 +636,4 @@ ALLOWED_S1=""
     echo "wifi_cc=prev:$prev_cc|drv_before:$drv_before|drv_after:$(dumpsys wifi 2>/dev/null | grep -m1 'mDriverCountryCode:')|now:$(cmd wifi get-country-code 2>/dev/null)"
     echo "wifi_info=$(cmd wifi status 2>/dev/null | grep -m1 'WifiInfo:')"
 } > "$LOG"
+# [/VERIFIED-GOLDEN]

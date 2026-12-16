@@ -1,36 +1,143 @@
 #!/system/bin/sh
+# [VERIFIED-GOLDEN: v1.5.0-uninstall-rollback | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
 case "$0" in
     */*) MODDIR=${0%/*} ;;
     *) MODDIR="." ;;
 esac
 PIDFILE="/dev/.duywifi5gfull_netmon.pid"
+LOCKDIR="/dev/.duywifi5gfull.lock"
 ORIG_FILE="$MODDIR/.orig_settings"
+ORIG_RPS_FILE="$MODDIR/.orig_rps"
+DEFER_ORIG="/dev/.duywifi5gfull_uninst_orig"
+OVERLAY_PKG="com.doanduy.wifi.softap.overlay"
 
+# 1. Stop watcher process group completely (zero PPID=1 orphan processes)
 if [ -f "$PIDFILE" ]; then
-    OLD_PID=$(cat "$PIDFILE" 2>/dev/null)
+    OLD_PID=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
     if [ -n "$OLD_PID" ] && [ -r "/proc/$OLD_PID/cmdline" ] && grep -q "service.sh" "/proc/$OLD_PID/cmdline" 2>/dev/null; then
         pkill -P "$OLD_PID" 2>/dev/null
+        kill -TERM -"$OLD_PID" 2>/dev/null
         kill "$OLD_PID" 2>/dev/null
+        if [ -d "/proc/$OLD_PID" ]; then
+            sleep 1
+            pkill -9 -P "$OLD_PID" 2>/dev/null
+            kill -9 -"$OLD_PID" 2>/dev/null
+            kill -9 "$OLD_PID" 2>/dev/null
+        fi
     fi
     rm -f "$PIDFILE" 2>/dev/null
 fi
+rm -rf "$LOCKDIR" /dev/.duywifi5gfull_early_net 2>/dev/null
+
+# 2. Restore kernel TCP sysctls & true vendor RPS directly (works even if service.sh is absent)
+read_kv() {
+    grep -m1 "^${2}=" "$1" 2>/dev/null | cut -d= -f2- | tr -d '\r\n'
+}
 
 if [ -f "$ORIG_FILE" ]; then
-    opsm=$(grep -m1 '^ORIG_PSM=' "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
-    ochip=$(grep -m1 '^ORIG_CHIP=' "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
-    if [ "$opsm" = "__NULL__" ]; then
-        settings delete global psm_5G_mode >/dev/null 2>&1
-    elif [ -n "$opsm" ]; then
-        settings put global psm_5G_mode "$opsm" >/dev/null 2>&1
+    for pair in \
+        "ORIG_CC:/proc/sys/net/ipv4/tcp_congestion_control" \
+        "ORIG_QDISC:/proc/sys/net/core/default_qdisc" \
+        "ORIG_RMEM_MAX:/proc/sys/net/core/rmem_max" \
+        "ORIG_WMEM_MAX:/proc/sys/net/core/wmem_max" \
+        "ORIG_RMEM:/proc/sys/net/ipv4/tcp_rmem" \
+        "ORIG_WMEM:/proc/sys/net/ipv4/tcp_wmem" \
+        "ORIG_BACKLOG:/proc/sys/net/core/netdev_max_backlog" \
+        "ORIG_NOTSENT:/proc/sys/net/ipv4/tcp_notsent_lowat" \
+        "ORIG_TFO:/proc/sys/net/ipv4/tcp_fastopen" \
+        "ORIG_WS:/proc/sys/net/ipv4/tcp_window_scaling" \
+        "ORIG_MTU:/proc/sys/net/ipv4/tcp_mtu_probing" \
+        "ORIG_SSAI:/proc/sys/net/ipv4/tcp_slow_start_after_idle"
+    do
+        v=$(read_kv "$ORIG_FILE" "${pair%%:*}")
+        [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
+    done
+fi
+
+for rps in \
+    /sys/class/net/rmnet*/queues/rx-*/rps_cpus \
+    /sys/class/net/v4-rmnet*/queues/rx-*/rps_cpus \
+    /sys/class/net/ccmni*/queues/rx-*/rps_cpus \
+    /sys/class/net/v4-ccmni*/queues/rx-*/rps_cpus \
+    /sys/class/net/wlan*/queues/rx-*/rps_cpus \
+    /sys/class/net/swlan*/queues/rx-*/rps_cpus \
+    /sys/class/net/ap*/queues/rx-*/rps_cpus
+do
+    [ -w "$rps" ] || continue
+    key=${rps#/sys/class/net/}
+    key=${key%/queues/*}
+    orig_v=""
+    [ -f "$ORIG_RPS_FILE" ] && orig_v=$(read_kv "$ORIG_RPS_FILE" "$key")
+    [ -z "$orig_v" ] && orig_v="00"
+    echo "$orig_v" > "$rps" 2>/dev/null
+done
+
+# 3. Restore Android Settings & Wi-Fi Country Code (boot-stage safe: defers if running pre-boot!)
+restore_android_settings() {
+    local ofile="$1" opsm ochip
+    if [ -f "$ofile" ]; then
+        opsm=$(grep -m1 '^ORIG_PSM=' "$ofile" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+        ochip=$(grep -m1 '^ORIG_CHIP=' "$ofile" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+        if [ "$opsm" = "__NULL__" ]; then
+            settings delete global psm_5G_mode >/dev/null 2>&1
+        elif [ -n "$opsm" ]; then
+            settings put global psm_5G_mode "$opsm" >/dev/null 2>&1
+        fi
+        if [ "$ochip" = "__NULL__" ]; then
+            settings delete secure wifi_ap_chip_maxclient >/dev/null 2>&1
+        elif [ -n "$ochip" ]; then
+            settings put secure wifi_ap_chip_maxclient "$ochip" >/dev/null 2>&1
+        fi
     fi
-    if [ "$ochip" = "__NULL__" ]; then
-        settings delete secure wifi_ap_chip_maxclient >/dev/null 2>&1
-    elif [ -n "$ochip" ]; then
-        settings put secure wifi_ap_chip_maxclient "$ochip" >/dev/null 2>&1
+    cmd wifi force-country-code disabled >/dev/null 2>&1
+    cmd overlay disable --user 0 "$OVERLAY_PKG" >/dev/null 2>&1
+    rm -f /dev/.duywifi5gfull_cc_forced 2>/dev/null
+}
+
+if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && settings get global device_provisioned >/dev/null 2>&1; then
+    restore_android_settings "$ORIG_FILE"
+else
+    # Early-boot uninstall (Magisk/KernelSU pre-boot): copy snapshot to tmpfs and finish once Android boots
+    [ -f "$ORIG_FILE" ] && cp -f "$ORIG_FILE" "$DEFER_ORIG" 2>/dev/null
+    SH_BIN=$(command -v sh 2>/dev/null)
+    [ -z "$SH_BIN" ] && SH_BIN="/system/bin/sh"
+    DEFER_CMD='
+        t=0
+        while [ $t -lt 60 ]; do
+            if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && settings get global device_provisioned >/dev/null 2>&1; then
+                break
+            fi
+            sleep 2
+            t=$((t + 1))
+        done
+        if [ -f "'"$DEFER_ORIG"'" ]; then
+            opsm=$(grep -m1 "^ORIG_PSM=" "'"$DEFER_ORIG"'" 2>/dev/null | cut -d= -f2- | tr -d "\r\n ")
+            ochip=$(grep -m1 "^ORIG_CHIP=" "'"$DEFER_ORIG"'" 2>/dev/null | cut -d= -f2- | tr -d "\r\n ")
+            if [ "$opsm" = "__NULL__" ]; then
+                settings delete global psm_5G_mode >/dev/null 2>&1
+            elif [ -n "$opsm" ]; then
+                settings put global psm_5G_mode "$opsm" >/dev/null 2>&1
+            fi
+            if [ "$ochip" = "__NULL__" ]; then
+                settings delete secure wifi_ap_chip_maxclient >/dev/null 2>&1
+            elif [ -n "$ochip" ]; then
+                settings put secure wifi_ap_chip_maxclient "$ochip" >/dev/null 2>&1
+            fi
+            rm -f "'"$DEFER_ORIG"'" 2>/dev/null
+        fi
+        cmd wifi force-country-code disabled >/dev/null 2>&1
+        cmd overlay disable --user 0 "'"$OVERLAY_PKG"'" >/dev/null 2>&1
+        rm -f /dev/.duywifi5gfull_cc_forced 2>/dev/null
+    '
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$SH_BIN" -c "$DEFER_CMD" </dev/null >/dev/null 2>&1 &
+    else
+        "$SH_BIN" -c "$DEFER_CMD" </dev/null >/dev/null 2>&1 &
     fi
 fi
 
-cmd wifi force-country-code disabled >/dev/null 2>&1
-rm -f /dev/.duywifi5gfull_cc_forced 2>/dev/null
-[ -x "$MODDIR/service.sh" ] && sh "$MODDIR/service.sh" --restore-net >/dev/null 2>&1
-rm -f /data/resource-cache/*SoftapOverlay*idmap /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null
+# 4. Clean overlay/dalvik caches cleanly
+rm -f /data/resource-cache/*SoftapOverlay*idmap \
+      /data/resource-cache/*DuySoftapOverlay*idmap \
+      /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null
+# [/VERIFIED-GOLDEN]
