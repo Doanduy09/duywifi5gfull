@@ -26,12 +26,15 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.5.0" ] && [ "$VCODE" = "150" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.6.0" ] && [ "$VCODE" = "160" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=US$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=US" || fail "WIFI_COUNTRY"
 grep -q '^IGNORE_CAC=1$' "$ROOT/config.conf" && pass "default IGNORE_CAC=1" || fail "IGNORE_CAC"
-grep -q '^RPS_PROFILE=balanced$' "$ROOT/config.conf" && pass "default RPS_PROFILE=balanced" || fail "RPS_PROFILE"
+grep -q '^RPS_PROFILE=auto$' "$ROOT/config.conf" && pass "default RPS_PROFILE=auto" || fail "RPS_PROFILE"
+grep -q '^ROUTER_MAX=1$' "$ROOT/config.conf" && pass "default ROUTER_MAX=1" || fail "ROUTER_MAX"
+grep -q 'config_wifiFrameworkSoftApShutDownIdleInstanceInBridgedModeTimeoutMillisecond">86400000' "$ROOT/overlay-src/res/values/integers.xml" \
+  && pass "24h Dual-Band Bridged Keep-Alive in RRO" || fail "Bridged Keep-Alive"
 
 # 3) Stamp helpers: stock vs patch separation
 sed -n '/^is_b5q_hostapd_stock()/,/^}/p; /^is_b5q_hostapd_patch()/,/^}/p; /^stamp_stock_hash()/,/^}/p' \
@@ -54,9 +57,12 @@ sed -n '/^patch_wcnss_ini()/,/^}/p' "$ROOT/customize.sh" > "$TMP/ini_fn.sh"
 printf 'gVhtChannelWidth=2\r\n\tgIgnoreCAC=0\r\ntgSoftApMaxPeers=10\r\nEND\r\n# trailing\r\nEND\r\n' > "$TMP/raw.ini"
 sh -c ". '$TMP/ini_fn.sh'; patch_wcnss_ini '$TMP/raw.ini' '$TMP/out.ini' 1"
 [ "$(grep -c '^gIgnoreCAC=1$' "$TMP/out.ini")" -eq 1 ] && \
+  [ "$(grep -c '^discardDFSchannelforMode=0$' "$TMP/out.ini")" -eq 1 ] && \
+  [ "$(grep -c '^enable_bus_suspend_in_sap_mode=0$' "$TMP/out.ini")" -eq 1 ] && \
+  [ "$(grep -c '^gBusBandwidthHighThreshold=1000$' "$TMP/out.ini")" -eq 1 ] && \
   [ "$(grep -c '^tgSoftApMaxPeers=10$' "$TMP/out.ini")" -eq 1 ] && \
   ! grep -q 'gIgnoreCAC=0' "$TMP/out.ini" \
-  && pass "INI patcher handles CRLF, tabs, t-prefixed keys, and multi-END once" || fail "INI patcher"
+  && pass "INI patcher handles CRLF, tabs, t-prefixed keys, RouterMax+discardDFS=0, and multi-END once" || fail "INI patcher"
 
 # 5) Pure-POSIX compute_rps_mask (zero awk, accurate on SM8550/SM8650/SM8750/Exynos2400)
 sed -n '/^compute_rps_mask()/,/^}/p' "$ROOT/service.sh" > "$TMP/rps_fn.sh"

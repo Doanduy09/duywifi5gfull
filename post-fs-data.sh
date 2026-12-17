@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# [VERIFIED-GOLDEN: v1.5.0-post-fs-data | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+# [VERIFIED-GOLDEN: v1.6.0-post-fs-data | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 case "$0" in
     */*) MODDIR=${0%/*} ;;
     *) MODDIR="." ;;
@@ -75,8 +75,8 @@ file_sha256() {
 }
 
 refresh_wcnss_ini() {
-    local src="$1" dst="$2" ignore_cac="$3"
-    local cur_w target_w cur_p target_p cac_val=1 k
+    local src="$1" dst="$2" ignore_cac="$3" router_max="${4:-1}"
+    local cur_w target_w cur_p target_p cac_val=1 rmax_val=1 k
     cp -f "$src" "$dst" || return 1
     sed -i 's/\r$//' "$dst"
 
@@ -89,6 +89,7 @@ refresh_wcnss_ini() {
     [ -n "$cur_p" ] && [ "$cur_p" -gt 16 ] 2>/dev/null && target_p="$cur_p"
 
     [ "$ignore_cac" = "0" ] && cac_val=0
+    [ "$router_max" = "0" ] && rmax_val=0
 
     for k in \
         gVhtChannelWidth \
@@ -100,12 +101,24 @@ refresh_wcnss_ini() {
         gSapAllowAllChannel \
         gIgnoreCAC \
         g_sta_sap_scc_on_dfs_chan \
+        discardDFSchannelforMode \
         gSoftApMaxPeers
     do
         sed -i "/^[[:blank:]]*${k}[[:blank:]]*=/d" "$dst"
     done
+    if [ "$rmax_val" = "1" ]; then
+        for k in \
+            enable_bus_suspend_in_sap_mode \
+            gRuntimePMDelay \
+            gBusBandwidthHighThreshold \
+            gBusBandwidthMidHighThreshold \
+            gBusBandwidthVeryHighThreshold
+        do
+            sed -i "/^[[:blank:]]*${k}[[:blank:]]*=/d" "$dst"
+        done
+    fi
 
-    awk -v tw="$target_w" -v tp="$target_p" -v ic="$cac_val" '
+    awk -v tw="$target_w" -v tp="$target_p" -v ic="$cac_val" -v rm="$rmax_val" '
         BEGIN { done_ins = 0 }
         function emit_keys() {
             print "gVhtChannelWidth=" tw
@@ -117,7 +130,15 @@ refresh_wcnss_ini() {
             print "gSapAllowAllChannel=1"
             print "gIgnoreCAC=" ic
             print "g_sta_sap_scc_on_dfs_chan=2"
+            print "discardDFSchannelforMode=0"
             print "gSoftApMaxPeers=" tp
+            if (rm == 1) {
+                print "enable_bus_suspend_in_sap_mode=0"
+                print "gRuntimePMDelay=2000"
+                print "gBusBandwidthHighThreshold=1000"
+                print "gBusBandwidthMidHighThreshold=2500"
+                print "gBusBandwidthVeryHighThreshold=5000"
+            }
         }
         /^[[:blank:]]*END[[:blank:]]*$/ && !done_ins {
             emit_keys()
@@ -158,25 +179,29 @@ if [ "$NET_TUNING" = "1" ]; then
     done
 fi
 
-# 1. Qualcomm WCNSS_qcom_cfg.ini bind mount (auto-refreshes on ROM OTA INI change or IGNORE_CAC edit!)
+# 1. Qualcomm WCNSS_qcom_cfg.ini bind mount (auto-refreshes on ROM OTA, IGNORE_CAC, or ROUTER_MAX edit!)
 if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.txt" ]; then
     INI_TARGET=$(head -n 1 "$MODDIR/files/ini_target.txt")
     if [ -n "$INI_TARGET" ] && [ -f "$INI_TARGET" ] && ! is_mounted "$INI_TARGET"; then
         CFG_CAC=$(read_cfg IGNORE_CAC 1)
         [ "$CFG_CAC" != "0" ] && CFG_CAC=1
-        OLD_CAC=$(head -n 1 "$MODDIR/files/ini.ignore_cac" 2>/dev/null)
+        CFG_RMAX=$(read_cfg ROUTER_MAX 1)
+        [ "$CFG_RMAX" != "0" ] && CFG_RMAX=1
+        WANT_FLAGS="${CFG_CAC}:${CFG_RMAX}"
+        OLD_FLAGS=$(head -n 1 "$MODDIR/files/ini.flags" 2>/dev/null)
         LIVE_INI_SHA=$(file_sha256 "$INI_TARGET")
         EXPECT_INI_SHA=$(head -n 1 "$MODDIR/files/ini.stock_sha256" 2>/dev/null)
         NEED_INI_REFRESH=0
         if [ -n "$LIVE_INI_SHA" ] && [ "$LIVE_INI_SHA" != "$EXPECT_INI_SHA" ]; then
             NEED_INI_REFRESH=1
         fi
-        if [ "$CFG_CAC" != "$OLD_CAC" ]; then
+        if [ "$WANT_FLAGS" != "$OLD_FLAGS" ]; then
             NEED_INI_REFRESH=1
         fi
         if [ "$NEED_INI_REFRESH" = "1" ]; then
-            if refresh_wcnss_ini "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" "$CFG_CAC"; then
+            if refresh_wcnss_ini "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" "$CFG_CAC" "$CFG_RMAX"; then
                 [ -n "$LIVE_INI_SHA" ] && printf '%s\n' "$LIVE_INI_SHA" > "$MODDIR/files/ini.stock_sha256"
+                printf '%s\n' "$WANT_FLAGS" > "$MODDIR/files/ini.flags"
                 printf '%s\n' "$CFG_CAC" > "$MODDIR/files/ini.ignore_cac"
             fi
         fi
@@ -282,4 +307,9 @@ fi
 set_resetprop vendor.wifiap.debug.maxclient 32
 set_resetprop vendor.wifiap.defaultmaxclient 32
 set_resetprop vendor.wifiap.maxclient 32
+if [ "$(read_cfg ROUTER_MAX 1)" != "0" ]; then
+    set_resetprop vendor.wifiap.5gindoor 1
+    set_resetprop vendor.wifiap.axmode 1
+    set_resetprop vendor.wifiap.11acmode 1
+fi
 # [/VERIFIED-GOLDEN]

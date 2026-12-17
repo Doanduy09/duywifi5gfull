@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# [VERIFIED-GOLDEN: v1.5.0-customize-install | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+# [VERIFIED-GOLDEN: v1.6.0-customize-install | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 SKIPUNZIP=0
 
 ui_print "=========================================="
@@ -37,8 +37,8 @@ read_install_cfg() {
 }
 
 patch_wcnss_ini() {
-    local src="$1" dst="$2" ignore_cac="$3"
-    local cur_w target_w cur_p target_p cac_val=1 k
+    local src="$1" dst="$2" ignore_cac="$3" router_max="${4:-1}"
+    local cur_w target_w cur_p target_p cac_val=1 rmax_val=1 k
     cp -f "$src" "$dst" || return 1
     sed -i 's/\r$//' "$dst"
 
@@ -52,6 +52,7 @@ patch_wcnss_ini() {
     [ -n "$cur_p" ] && [ "$cur_p" -gt 16 ] 2>/dev/null && target_p="$cur_p"
 
     [ "$ignore_cac" = "0" ] && cac_val=0
+    [ "$router_max" = "0" ] && rmax_val=0
 
     # Strip existing keys cleanly using POSIX [[:blank:]] (Toybox/BusyBox BRE safe!)
     for k in \
@@ -64,13 +65,25 @@ patch_wcnss_ini() {
         gSapAllowAllChannel \
         gIgnoreCAC \
         g_sta_sap_scc_on_dfs_chan \
+        discardDFSchannelforMode \
         gSoftApMaxPeers
     do
         sed -i "/^[[:blank:]]*${k}[[:blank:]]*=/d" "$dst"
     done
+    if [ "$rmax_val" = "1" ]; then
+        for k in \
+            enable_bus_suspend_in_sap_mode \
+            gRuntimePMDelay \
+            gBusBandwidthHighThreshold \
+            gBusBandwidthMidHighThreshold \
+            gBusBandwidthVeryHighThreshold
+        do
+            sed -i "/^[[:blank:]]*${k}[[:blank:]]*=/d" "$dst"
+        done
+    fi
 
     # Insert tuned keys ONCE before the first standalone END marker (or append at EOF if absent)
-    awk -v tw="$target_w" -v tp="$target_p" -v ic="$cac_val" '
+    awk -v tw="$target_w" -v tp="$target_p" -v ic="$cac_val" -v rm="$rmax_val" '
         BEGIN { done_ins = 0 }
         function emit_keys() {
             print "gVhtChannelWidth=" tw
@@ -82,7 +95,15 @@ patch_wcnss_ini() {
             print "gSapAllowAllChannel=1"
             print "gIgnoreCAC=" ic
             print "g_sta_sap_scc_on_dfs_chan=2"
+            print "discardDFSchannelforMode=0"
             print "gSoftApMaxPeers=" tp
+            if (rm == 1) {
+                print "enable_bus_suspend_in_sap_mode=0"
+                print "gRuntimePMDelay=2000"
+                print "gBusBandwidthHighThreshold=1000"
+                print "gBusBandwidthMidHighThreshold=2500"
+                print "gBusBandwidthVeryHighThreshold=5000"
+            }
         }
         /^[[:blank:]]*END[[:blank:]]*$/ && !done_ins {
             emit_keys()
@@ -98,10 +119,12 @@ patch_wcnss_ini() {
     PATCHED_W="$target_w"
     PATCHED_P="$target_p"
     PATCHED_CAC="$cac_val"
+    PATCHED_RMAX="$rmax_val"
     return 0
 }
 
 IGNORE_CAC=$(read_install_cfg IGNORE_CAC 1)
+ROUTER_MAX=$(read_install_cfg ROUTER_MAX 1)
 
 # 1. Dynamic Qualcomm WCNSS_qcom_cfg.ini tuning (Samsung Flip3/4/5/S23/S24/S25/Fold, OnePlus, Xiaomi)
 INI_SRC=""
@@ -131,7 +154,7 @@ done
 
 if [ -n "$INI_SRC" ]; then
     ui_print "- Found Qualcomm Wi-Fi INI: $INI_SRC"
-    if patch_wcnss_ini "$INI_SRC" "$MODPATH/files/WCNSS_qcom_cfg.ini" "$IGNORE_CAC"; then
+    if patch_wcnss_ini "$INI_SRC" "$MODPATH/files/WCNSS_qcom_cfg.ini" "$IGNORE_CAC" "$ROUTER_MAX"; then
         printf '%s\n' "$INI_SRC" > "$MODPATH/files/ini_target.txt"
         # Preserve original stock INI SHA across dirty updates so post-fs-data detects ROM OTA updates
         CUR_INI_SHA=$(file_sha256 "$INI_SRC")
@@ -142,8 +165,9 @@ if [ -n "$INI_SRC" ]; then
         elif [ -n "$CUR_INI_SHA" ]; then
             printf '%s\n' "$CUR_INI_SHA" > "$MODPATH/files/ini.stock_sha256"
         fi
+        printf '%s:%s\n' "$PATCHED_CAC" "$PATCHED_RMAX" > "$MODPATH/files/ini.flags"
         printf '%s\n' "$PATCHED_CAC" > "$MODPATH/files/ini.ignore_cac"
-        ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (width=${PATCHED_W}, MaxPeers=${PATCHED_P}, IgnoreCAC=${PATCHED_CAC}, DFS+SCC)"
+        ui_print "- Cloned & tuned WCNSS_qcom_cfg.ini (width=${PATCHED_W}, MaxPeers=${PATCHED_P}, IgnoreCAC=${PATCHED_CAC}, RouterMax=${PATCHED_RMAX})"
     fi
 else
     if [ -f /vendor/etc/wifi/wifi.cfg ] || [ -f /vendor/firmware/wifi.cfg ]; then
@@ -293,7 +317,7 @@ fi
 
 # Merge existing user settings safely using awk (immune to sed special chars, quotes, tabs)
 if [ -f "$OLD_MOD/config.conf" ]; then
-    for cfg_k in WIFI_COUNTRY FULL_5G_NO_PSM NET_TUNING RPS_TUNE RPS_PROFILE IGNORE_CAC; do
+    for cfg_k in WIFI_COUNTRY FULL_5G_NO_PSM NET_TUNING RPS_TUNE RPS_PROFILE ROUTER_MAX IGNORE_CAC; do
         cfg_v=$(grep -m1 "^[[:space:]]*${cfg_k}=" "$OLD_MOD/config.conf" 2>/dev/null \
             | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n\t"'\'' ')
         if [ -n "$cfg_v" ]; then

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# [VERIFIED-GOLDEN: v1.5.0-uninstall-rollback | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+# [VERIFIED-GOLDEN: v1.6.0-uninstall-rollback | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 case "$0" in
     */*) MODDIR=${0%/*} ;;
     *) MODDIR="." ;;
@@ -47,7 +47,13 @@ if [ -f "$ORIG_FILE" ]; then
         "ORIG_TFO:/proc/sys/net/ipv4/tcp_fastopen" \
         "ORIG_WS:/proc/sys/net/ipv4/tcp_window_scaling" \
         "ORIG_MTU:/proc/sys/net/ipv4/tcp_mtu_probing" \
-        "ORIG_SSAI:/proc/sys/net/ipv4/tcp_slow_start_after_idle"
+        "ORIG_SSAI:/proc/sys/net/ipv4/tcp_slow_start_after_idle" \
+        "ORIG_OPTMEM:/proc/sys/net/core/optmem_max" \
+        "ORIG_UDP_R:/proc/sys/net/ipv4/udp_rmem_min" \
+        "ORIG_UDP_W:/proc/sys/net/ipv4/udp_wmem_min" \
+        "ORIG_BUDGET:/proc/sys/net/core/netdev_budget" \
+        "ORIG_TW:/proc/sys/net/ipv4/tcp_tw_reuse" \
+        "ORIG_RFS_GLOBAL:/proc/sys/net/core/rps_sock_flow_entries"
     do
         v=$(read_kv "$ORIG_FILE" "${pair%%:*}")
         [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
@@ -61,7 +67,9 @@ for rps in \
     /sys/class/net/v4-ccmni*/queues/rx-*/rps_cpus \
     /sys/class/net/wlan*/queues/rx-*/rps_cpus \
     /sys/class/net/swlan*/queues/rx-*/rps_cpus \
-    /sys/class/net/ap*/queues/rx-*/rps_cpus
+    /sys/class/net/ap*/queues/rx-*/rps_cpus \
+    /sys/class/net/rndis*/queues/rx-*/rps_cpus \
+    /sys/class/net/ncm*/queues/rx-*/rps_cpus
 do
     [ -w "$rps" ] || continue
     key=${rps#/sys/class/net/}
@@ -70,14 +78,17 @@ do
     [ -f "$ORIG_RPS_FILE" ] && orig_v=$(read_kv "$ORIG_RPS_FILE" "$key")
     [ -z "$orig_v" ] && orig_v="00"
     echo "$orig_v" > "$rps" 2>/dev/null
+    fc="${rps%rps_cpus}rps_flow_cnt"
+    [ -w "$fc" ] && echo "0" > "$fc" 2>/dev/null
 done
 
 # 3. Restore Android Settings & Wi-Fi Country Code (boot-stage safe: defers if running pre-boot!)
 restore_android_settings() {
-    local ofile="$1" opsm ochip
+    local ofile="$1" opsm ochip oapps
     if [ -f "$ofile" ]; then
         opsm=$(grep -m1 '^ORIG_PSM=' "$ofile" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
         ochip=$(grep -m1 '^ORIG_CHIP=' "$ofile" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+        oapps=$(grep -m1 '^ORIG_APPS=' "$ofile" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
         if [ "$opsm" = "__NULL__" ]; then
             settings delete global psm_5G_mode >/dev/null 2>&1
         elif [ -n "$opsm" ]; then
@@ -88,6 +99,7 @@ restore_android_settings() {
         elif [ -n "$ochip" ]; then
             settings put secure wifi_ap_chip_maxclient "$ochip" >/dev/null 2>&1
         fi
+        [ -n "$oapps" ] && settings put secure wifi_ap_powersave_mode "$oapps" >/dev/null 2>&1
     fi
     cmd wifi force-country-code disabled >/dev/null 2>&1
     cmd overlay disable --user 0 "$OVERLAY_PKG" >/dev/null 2>&1
@@ -113,6 +125,7 @@ else
         if [ -f "'"$DEFER_ORIG"'" ]; then
             opsm=$(grep -m1 "^ORIG_PSM=" "'"$DEFER_ORIG"'" 2>/dev/null | cut -d= -f2- | tr -d "\r\n ")
             ochip=$(grep -m1 "^ORIG_CHIP=" "'"$DEFER_ORIG"'" 2>/dev/null | cut -d= -f2- | tr -d "\r\n ")
+            oapps=$(grep -m1 "^ORIG_APPS=" "'"$DEFER_ORIG"'" 2>/dev/null | cut -d= -f2- | tr -d "\r\n ")
             if [ "$opsm" = "__NULL__" ]; then
                 settings delete global psm_5G_mode >/dev/null 2>&1
             elif [ -n "$opsm" ]; then
@@ -123,6 +136,7 @@ else
             elif [ -n "$ochip" ]; then
                 settings put secure wifi_ap_chip_maxclient "$ochip" >/dev/null 2>&1
             fi
+            [ -n "$oapps" ] && settings put secure wifi_ap_powersave_mode "$oapps" >/dev/null 2>&1
             rm -f "'"$DEFER_ORIG"'" 2>/dev/null
         fi
         cmd wifi force-country-code disabled >/dev/null 2>&1

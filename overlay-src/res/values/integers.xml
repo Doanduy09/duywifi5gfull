@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <integer name="config_wifiHardwareSoftapMaxClientCount">32</integer>
+    <!-- Keep 5 GHz 160 MHz AP alive in Dual-Band Bridged mode (24h vs 5m stock idle shutdown) -->
+    <integer name="config_wifiFrameworkSoftApShutDownIdleInstanceInBridgedModeTimeoutMillisecond">86400000</integer>
 </resources>

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# [VERIFIED-GOLDEN: v1.5.0-action-telemetry | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+# [VERIFIED-GOLDEN: v1.6.0-action-telemetry | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 case "$0" in
     */*) MODDIR=${0%/*} ;;
     *) MODDIR="." ;;
@@ -43,11 +43,14 @@ if [ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ]
 fi
 if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ]; then
     INI_CAC=$(grep -m1 '^gIgnoreCAC=' "$MODDIR/files/WCNSS_qcom_cfg.ini" 2>/dev/null | cut -d= -f2)
-    echo "WCNSS INI: IgnoreCAC=${INI_CAC:-?} (synced)"
+    INI_BS=$(grep -m1 '^enable_bus_suspend_in_sap_mode=' "$MODDIR/files/WCNSS_qcom_cfg.ini" 2>/dev/null | cut -d= -f2)
+    echo "WCNSS INI: IgnoreCAC=${INI_CAC:-?} sap_bus_suspend=${INI_BS:-?} (synced)"
 fi
 
 CFG_CC=$(grep -m1 '^[[:space:]]*WIFI_COUNTRY=' "$MODDIR/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n\t"'\'' ')
 RPS_PROF=$(grep -m1 '^[[:space:]]*RPS_PROFILE=' "$MODDIR/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n\t"'\'' ')
+RMAX=$(grep -m1 '^[[:space:]]*ROUTER_MAX=' "$MODDIR/config.conf" 2>/dev/null | cut -d= -f2- | cut -d'#' -f1 | tr -d '\r\n\t"'\'' ')
+echo "RouterMax: ${RMAX:-1} | 5G_Indoor=$(getprop vendor.wifiap.5gindoor) | RFS=$(cat /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null) | Budget=$(cat /proc/sys/net/core/netdev_budget 2>/dev/null)"
 echo "Country  : cfg=${CFG_CC:-?} live=$(cmd wifi get-country-code 2>/dev/null)"
 echo "DriverCC : $(dumpsys wifi 2>/dev/null | grep -m1 'mDriverCountryCode:')"
 
@@ -63,10 +66,18 @@ LIVE_QD=""
 if command -v tc >/dev/null 2>&1; then
     for qif in rmnet_data0 rmnet_data1 ccmni0 wlan0; do
         if [ -d "/sys/class/net/$qif" ]; then
-            LIVE_QD=$(tc qdisc show dev "$qif" 2>/dev/null | head -n 1 | awk '{print $2}')
-            [ -n "$LIVE_QD" ] && LIVE_QD=" ($qif:$LIVE_QD)" && break
+            qraw=$(tc qdisc show dev "$qif" 2>/dev/null)
+            qroot=$(printf '%s\n' "$qraw" | head -n 1 | awk '{print $2}')
+            if [ "$qroot" = "mq" ] && printf '%s\n' "$qraw" | grep -q 'qdisc fq '; then
+                qroot="mq+fq"
+            fi
+            [ -n "$qroot" ] && LIVE_QD=" ($qif:$qroot)" && break
         fi
     done
+    if [ -d /sys/class/net/rmnet_ipa0 ]; then
+        ipaq=$(tc qdisc show dev rmnet_ipa0 2>/dev/null | head -n 1 | awk '{print $2}')
+        [ -n "$ipaq" ] && LIVE_QD="${LIVE_QD} [ipa:$ipaq]"
+    fi
 fi
 echo "TCP      : $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) / $(cat /proc/sys/net/core/default_qdisc 2>/dev/null)${LIVE_QD}"
 echo "tcp_rmem : $(cat /proc/sys/net/ipv4/tcp_rmem 2>/dev/null)"
@@ -80,8 +91,9 @@ done
 WL_RPS=$(cat /sys/class/net/wlan0/queues/rx-0/rps_cpus 2>/dev/null)
 SW_RPS=$(cat /sys/class/net/swlan0/queues/rx-0/rps_cpus 2>/dev/null)
 APBR_RPS=$(cat /sys/class/net/ap_br_*/queues/rx-0/rps_cpus /sys/class/net/ap0/queues/rx-0/rps_cpus 2>/dev/null | head -n 1)
+USB_RPS=$(cat /sys/class/net/rndis*/queues/rx-0/rps_cpus /sys/class/net/ncm*/queues/rx-0/rps_cpus 2>/dev/null | head -n 1)
 W2_RPS=$(cat /sys/class/net/wlan2/queues/rx-0/rps_cpus 2>/dev/null)
-echo "RPS      : prof=${RPS_PROF:-balanced} cell=${CELL_RPS:-off} wlan0=${WL_RPS:-off} swlan0=${SW_RPS:-off} ap=${APBR_RPS:-off} wlan2=${W2_RPS:-off}"
+echo "RPS      : prof=${RPS_PROF:-auto} cell=${CELL_RPS:-off} wlan0=${WL_RPS:-off} swlan0=${SW_RPS:-off} ap=${APBR_RPS:-off} usb=${USB_RPS:-off} wlan2=${W2_RPS:-off}"
 echo "5G PSM   : $(settings get global psm_5G_mode 2>/dev/null)"
 AP_INFO=$(dumpsys wifi 2>/dev/null | grep -m1 'mCurrentSoftApInfoMap {' | sed 's/.*mCurrentSoftApInfoMap //')
 echo "Hotspot  : maxclient=$(getprop vendor.wifiap.maxclient) / chip=$(settings get secure wifi_ap_chip_maxclient 2>/dev/null)"

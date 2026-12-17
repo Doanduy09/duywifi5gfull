@@ -1,29 +1,30 @@
 # DuyWiFi5GFull
 
-Samsung, OnePlus, Xiaomi & Android Root Module (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu **Wi-Fi 160 MHz (2401/2402 Mbps)**, **Hotspot 32 thiết bị (Additive RRO + HAL/prop)**, **5G NR + LTE-CA + Early BBRv3/FQ + Pure-POSIX Multi-SoC RPS**, hỗ trợ **cập nhật OTA trực tiếp qua `updateJson`**.
+Samsung, OnePlus, Xiaomi & Android **Super 5G & Wi-Fi 160 MHz Router Root Module** (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu tối đa tốc độ phát Wi-Fi 6/6E **160 MHz (2401/2402 Mbps)**, **giữ sóng 5 GHz 160 MHz liên tục 24h ở chế độ Dual-Band Bridged**, **Hotspot 32 thiết bị (Additive RRO + HAL/prop)**, **5G NR + LTE-CA + Early BBRv3 + `mq`-safe FQ + UDP/QUIC/Hysteria2 Turbo + RFS + Adaptive Auto-RPS đa SoC**, hỗ trợ **cập nhật OTA trực tiếp qua `updateJson`**.
 
-## Tính năng chính
+## Tính năng chính (`v1.6.0` Router-Max)
 
-1. **Mở rộng kết nối Điểm phát Wi-Fi (Hotspot Max Clients — Đa thiết bị, không xóa cấu hình gốc của hãng)**
+1. **Mở rộng & Giữ ổn định Điểm phát Wi-Fi (Hotspot 32 thiết bị + Giữ 5 GHz 160 MHz 24h)**
+   - **24h Dual-Band Bridged Keep-Alive (`86400000 ms`)**: Chống Android tự tắt băng tần 5 GHz 160 MHz (`wlan2`) sau 5 phút rảnh khi chạy chế độ phát song song `2.4 GHz + 5 GHz`.
    - Trên **`b5q` (Galaxy Z Flip5)** giữ nguyên bind-mount `SoftapOverlay.apk` đã kiểm chứng thực tế cùng bản vá SHA256-guarded `semwifi-service.jar` & `hostapd` CH36 `160 MHz`.
    - Trên mọi máy **Samsung khác (`Z Flip3/4`, `S23/S24/S25`, `Z Fold`, `Exynos`), OnePlus (`OxygenOS`), Xiaomi (`HyperOS/MIUI`) và AOSP**: tự động triển khai **Additive RRO** (`DuySoftapOverlay.apk`, package riêng `com.doanduy.wifi.softap.overlay`, `priority=999` tại duy nhất `/system/product/overlay/DuySoftapOverlay`) chồng lên trên RRO gốc, **bảo toàn 100% tính năng 6 GHz / Wi-Fi 7 11be / Dual-Band Bridged / WPA3-SAE của hãng** (tự nhận diện và bỏ qua an toàn trên Pixel dùng `com.google.android.wifi.resources`).
-   - Đồng bộ `vendor.wifiap.debug.maxclient`, `vendor.wifiap.defaultmaxclient`, `vendor.wifiap.maxclient` và `wifi_ap_chip_maxclient` ở boot.
+   - Mở `vendor.wifiap.*maxclient=32`, `vendor.wifiap.5gindoor=1`, `vendor.wifiap.axmode=1`, tắt `wifi_ap_powersave_mode` (nếu có, tự sao lưu để khôi phục khi gỡ).
 
-2. **Wi-Fi STA & Hotspot 5 GHz 160 MHz (2401 / 2402 Mbps) + công suất phát**
+2. **Wi-Fi STA & Hotspot 5 GHz 160 MHz (2401 / 2402 Mbps) + Qualcomm WCNSS Router-Max**
    - **Giữ `WIFI_COUNTRY=US` (mặc định) hoặc `DE`** trong [config.conf](config.conf) để đạt công suất TX / bảng kênh đầy đủ. Chọn **`DE`** nếu hay bắt Wi-Fi quán café/khách sạn phát **2.4 GHz Kênh 12–13** (vẫn hỗ trợ 5 GHz 160 MHz CH 36–64).
-   - Trên mọi máy **Qualcomm (`qca6390`/`qca6490`/`kiwi_v2`/`peach_v2`, Samsung/OnePlus/Xiaomi)**, tự động nhân bản `WCNSS_qcom_cfg.ini` gốc của máy và tự **refresh lại lúc boot** nếu ROM OTA cập nhật file gốc hoặc khi anh đổi `IGNORE_CAC` trong `config.conf`:
-     - `gVhtChannelWidth=3` (không hạ cấp nếu Wi-Fi 7 gốc `> 3`), `gStaPrefer80MHzOver160MHz=0`
-     - `gEnableDFSMasterCap=1`, `gEnableSAPManadatoryChanList=0`, `gindoor_channel_support=1`, `g_mark_sap_indoor_as_disable=0`, `gSapAllowAllChannel=1`
-     - `gIgnoreCAC` theo `IGNORE_CAC` trong `config.conf` (`1` = phát 160 MHz tức thì, không chờ DFS ~60s)
-     - `g_sta_sap_scc_on_dfs_chan=2` (chạy song song Wi-Fi 160 MHz + Hotspot 160 MHz)
+   - Trên mọi máy **Qualcomm (`qca6390`/`qca6490`/`kiwi_v2`/`peach_v2`, Samsung/OnePlus/Xiaomi)**, tự động nhân bản `WCNSS_qcom_cfg.ini` gốc và **tự refresh lúc boot** khi ROM OTA cập nhật hoặc khi anh đổi `IGNORE_CAC` / `ROUTER_MAX`:
+     - `gVhtChannelWidth=3` (không hạ cấp nếu Wi-Fi 7 gốc `> 3`), `gStaPrefer80MHzOver160MHz=0`, `discardDFSchannelforMode=0`
+     - `gEnableDFSMasterCap=1`, `gEnableSAPManadatoryChanList=0`, `gindoor_channel_support=1`, `g_mark_sap_indoor_as_disable=0`, `gSapAllowAllChannel=1`, `gIgnoreCAC=1`, `g_sta_sap_scc_on_dfs_chan=2`
+     - **`ROUTER_MAX=1` (mặc định):** `enable_bus_suspend_in_sap_mode=0` (triệt tiêu giật lag do ngủ bus PCIe khi đang phát Hotspot), `gRuntimePMDelay=2000`, tăng tốc nâng xung bus CNSS/IPA (`1000 / 2500 / 5000`)
      - `gSoftApMaxPeers=16` (ngưỡng an toàn firmware QCA chống crash `RDDM`, không hạ cấp nếu gốc `> 16`; tầng UI/framework/hostapd vẫn mở `32` thiết bị)
    - Không bao giờ cưỡng bức tắt Wi-Fi khi đang phát Hotspot, đang gọi VoWiFi/di động, hoặc khi boot chưa kết nối xong AP (`mDriverCountryCode=null`).
 
-3. **Tối ưu 5G, Tầng mạng nhân Linux, Pin & Nhiệt độ (`v1.5.0`)**
+3. **Tối ưu 5G, Router Forwarding, QUIC/UDP, USB Tethering & Chống xung đột `box_for_root`**
    - Tự tắt giới hạn tiết kiệm pin 5G (`psm_5G_mode=0` Single-SIM / `0,0` Dual-SIM), chống làm hỏng bản sao lưu khi Direct Boot (BFU).
-   - Bật sớm `bbr3`/`bbr` + `fq` ngay từ `post-fs-data.sh` (trước khi `rmnet`/`wlan` tạo) kết hợp `tc qdisc replace ... root fq`; trên kernel chỉ có `cubic` (như Z Flip3 / Exynos / MediaTek stock) tự giữ `fq_codel`/stock tránh mất AQM.
-   - **Pure-POSIX Multi-SoC RPS (`RPS_PROFILE=balanced|performance`)**: không phụ thuộc `awk`/`libm`, tự nhận đúng cụm nhân trên `SM8350/SM8475/SM8550/SM8650/SM8750`, `Exynos 2400` 10 nhân và `Dimensity 9300+`; lưu `rps_cpus` gốc của hãng để rollback trung thực.
-   - Watcher sự kiện `ip monitor link` lọc bỏ `NO-CARRIER`/`state DOWN`, gộp burst 2s, tự khôi phục Country Code sau khi tắt Chế độ máy bay, và diệt sạch cả process group (`PGID`) khi bấm `Action` hoặc gỡ module (0 tiến trình mồ côi).
+   - Bật sớm `bbr3`/`bbr` + **`mq`-safe `fq`** từ `post-fs-data.sh`: nâng các ống hàng đợi đơn `pfifo_fast`/`fq_codel` (`rmnet_ipa0`, `tun0`) lên `fq` và làm mới `mq` con mà **tuyệt đối không phá hủy 31 hàng đợi `mq` của `rmnet_data*` hay 17 hàng đợi WMM của `wlan0`/`swlan0`**, giữ nguyên `noqueue` cho bridge `ap_br_*`; trên kernel chỉ có `cubic` tự bảo toàn `fq_codel`.
+   - **QUIC / HTTP3 / Hysteria2 / WireGuard + RFS + NAPI (`ROUTER_MAX=1`)**: `tcp_rmem="4096 262144 16777216"`, `tcp_wmem="4096 131072 8388608"`, `optmem_max >= 65536`, `udp_rmem_min/udp_wmem_min >= 16384`, `netdev_budget >= 600`, `nf_conntrack_max >= 65536`, `tcp_tw_reuse=2` (chỉ loopback cho `box_for_root`, không xung đột CGNAT 5G), RFS `32768/4096` tự lưu & khôi phục.
+   - **Adaptive Auto-RPS (`RPS_PROFILE=auto`, thuần POSIX không `awk`/`libm`)**: tự động chuyển lên mức `performance` (vd `0x1e` = 2 nhân LITTLE + 2 nhân Mid A710 trên SM8550) ngay khi bật Hotspot hoặc USB Tethering (`rndis0`/`ncm0`) để kéo 5G + `box_for_root` + 2402 Mbps không nghẽn `ksoftirqd`, và tự hạ về `balanced` (`0x06` LITTLE mát máy) khi tắt phát mạng.
+   - Watcher sự kiện `ip monitor link` fast-path (giảm >95% CPU nền), lọc `NO-CARRIER`, tự phục hồi `bbr3` nếu module proxy (`box_for_root`) hạ về `cubic`, và diệt sạch cả process group (`PGID`) khi bấm `Action` hoặc gỡ module.
 
 ## Kết quả đo thực tế trên Galaxy Z Flip5 (`SM-F731B`, Viettel 5G)
 
