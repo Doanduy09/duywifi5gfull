@@ -1,0 +1,24 @@
+name: Shell Syntax & Offline Smoke Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2 (Node 24)
+      - name: Run POSIX Shell Syntax, Stage Module Zip & Offline Smoke Suite
+        run: |
+          for f in *.sh; do [ -f "$f" ] && sh -n "$f"; done
+          bash -n tools/offline_smoke_test.sh tools/build_module.sh
+          mkdir -p dist
+          python3 -c "import pathlib, zipfile; z=zipfile.ZipFile('dist/duywifi5gfull.zip','w',zipfile.ZIP_DEFLATED); [z.write(p) for p in pathlib.Path('.').rglob('*') if p.is_file() and p.parts[0] not in ('.git','.github','dist','overlay-src','tools') and not p.name.endswith('.idsig')]; z.close()"
+          bash tools/offline_smoke_test.sh

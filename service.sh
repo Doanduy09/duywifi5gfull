@@ -296,6 +296,18 @@ apply_net_tuning() {
             set_sysctl_min /proc/sys/net/core/netdev_budget 600
             set_sysctl_min /proc/sys/net/netfilter/nf_conntrack_max 65536
             [ -w /proc/sys/net/ipv4/tcp_tw_reuse ] && echo "2" > /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null
+        elif [ -f "$ORIG_FILE" ]; then
+            for _rp in \
+                "ORIG_OPTMEM:/proc/sys/net/core/optmem_max" \
+                "ORIG_UDP_R:/proc/sys/net/ipv4/udp_rmem_min" \
+                "ORIG_UDP_W:/proc/sys/net/ipv4/udp_wmem_min" \
+                "ORIG_BUDGET:/proc/sys/net/core/netdev_budget" \
+                "ORIG_CONNTRACK:/proc/sys/net/netfilter/nf_conntrack_max" \
+                "ORIG_TW:/proc/sys/net/ipv4/tcp_tw_reuse"
+            do
+                _rv=$(grep -m1 "^${_rp%%:*}=" "$ORIG_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
+                [ -n "$_rv" ] && [ -w "${_rp#*:}" ] && echo "$_rv" > "${_rp#*:}" 2>/dev/null
+            done
         fi
     fi
 

@@ -53,7 +53,8 @@ if [ -f "$ORIG_FILE" ]; then
         "ORIG_UDP_W:/proc/sys/net/ipv4/udp_wmem_min" \
         "ORIG_BUDGET:/proc/sys/net/core/netdev_budget" \
         "ORIG_TW:/proc/sys/net/ipv4/tcp_tw_reuse" \
-        "ORIG_RFS_GLOBAL:/proc/sys/net/core/rps_sock_flow_entries"
+        "ORIG_RFS_GLOBAL:/proc/sys/net/core/rps_sock_flow_entries" \
+        "ORIG_CONNTRACK:/proc/sys/net/netfilter/nf_conntrack_max"
     do
         v=$(read_kv "$ORIG_FILE" "${pair%%:*}")
         [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
