@@ -9,12 +9,84 @@ KS="$ROOT/tools/release-debug.keystore"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Discover Android SDK build-tools & Java tools from ANDROID_HOME / ANDROID_SDK_ROOT
+norm_sdk_path() {
+  local p="$1"
+  [ -n "$p" ] || return 0
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$p" 2>/dev/null && return 0
+  fi
+  p="${p//\\//}"
+  case "$p" in
+    [A-Za-z]:/*)
+      local drv
+      drv="$(printf '%s' "${p%%:*}" | tr 'A-Z' 'a-z')"
+      if [ -d "/$drv" ]; then
+        p="/${drv}${p#*:}"
+      fi
+      ;;
+  esac
+  printf '%s\n' "$p"
+}
+if [ -n "${JAVA_HOME:-}" ]; then
+  jh="$(norm_sdk_path "$JAVA_HOME")"
+  [ -d "$jh/bin" ] && export PATH="$jh/bin:$PATH"
+fi
+ANDROID_BT_DIR=""
+for raw_cand in \
+  "${ANDROID_HOME:-}" \
+  "${ANDROID_SDK_ROOT:-}" \
+  "/usr/local/lib/android/sdk" \
+  "$HOME/Android/Sdk" \
+  "$HOME/AppData/Local/Android/Sdk" \
+  "/usr/lib/android-sdk"
+do
+  sdk_cand="$(norm_sdk_path "$raw_cand")"
+  if [ -n "$sdk_cand" ] && [ -d "$sdk_cand/build-tools" ]; then
+    bt_dir="$(find "$sdk_cand/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+    if [ -n "$bt_dir" ] && [ -d "$bt_dir" ]; then
+      ANDROID_BT_DIR="$bt_dir"
+      export PATH="$bt_dir:$PATH"
+      break
+    fi
+  fi
+done
+if ! command -v apksigner >/dev/null 2>&1; then
+  if [ -n "$ANDROID_BT_DIR" ] && [ -f "$ANDROID_BT_DIR/lib/apksigner.jar" ]; then
+    apksigner() { java -jar "$ANDROID_BT_DIR/lib/apksigner.jar" "$@"; }
+  elif command -v apksigner.bat >/dev/null 2>&1; then
+    apksigner() { apksigner.bat "$@"; }
+  fi
+fi
+
 find_android_jar() {
-  local c
+  local c sdk_cand
+  if [ -n "${ANDROID_JAR:-}" ] && [ -f "$ANDROID_JAR" ]; then
+    echo "$ANDROID_JAR"
+    return 0
+  fi
+  for raw_cand in \
+    "${ANDROID_HOME:-}" \
+    "${ANDROID_SDK_ROOT:-}" \
+    "/usr/local/lib/android/sdk" \
+    "$HOME/Android/Sdk" \
+    "$HOME/AppData/Local/Android/Sdk" \
+    "/usr/lib/android-sdk"
+  do
+    sdk_cand="$(norm_sdk_path "$raw_cand")"
+    if [ -n "$sdk_cand" ] && [ -d "$sdk_cand/platforms" ]; then
+      for c in \
+        "$sdk_cand/platforms/android-35/android.jar" \
+        "$sdk_cand/platforms/android-36/android.jar" \
+        "$sdk_cand/platforms/android-34/android.jar"
+      do
+        [ -f "$c" ] && { echo "$c"; return 0; }
+      done
+      c="$(find "$sdk_cand/platforms" -maxdepth 2 -name android.jar 2>/dev/null | sort -V | tail -n 1 || true)"
+      [ -n "$c" ] && [ -f "$c" ] && { echo "$c"; return 0; }
+    fi
+  done
   for c in \
-    "${ANDROID_JAR:-}" \
-    "$HOME/Android/Sdk/platforms/android-35/android.jar" \
-    "$HOME/Android/Sdk/platforms/android-34/android.jar" \
     /tmp/android-plat/extracted/android-35/android.jar \
     /tmp/android-plat/extracted/android-34/android.jar \
     /usr/lib/android-sdk/platforms/android-*/android.jar

@@ -1,10 +1,6 @@
-name: Shell Syntax & Offline Smoke Test
+name: Build Module, Shell Syntax & Offline Smoke Test
 
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -12,13 +8,37 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2 (Node 24)
-      - name: Run POSIX Shell Syntax, Stage Module Zip & Offline Smoke Suite
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK Platform & Build-Tools
         run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          has_jar="$(find "$SDK_DIR/platforms" -name android.jar 2>/dev/null | head -n 1 || true)"
+          has_bt="$(find "$SDK_DIR/build-tools" -name aapt2 2>/dev/null | head -n 1 || true)"
+          if [ -z "$has_jar" ] || [ -z "$has_bt" ]; then
+            SDKM="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | sort | tail -n 1)"
+            yes | "$SDKM" --licenses >/dev/null || true
+            "$SDKM" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Run POSIX Shell Syntax, Build Signed RRO Module Zip & Offline Smoke Suite
+        run: |
+          set -euo pipefail
           for f in *.sh; do [ -f "$f" ] && sh -n "$f"; done
           bash -n tools/offline_smoke_test.sh tools/build_module.sh
-          mkdir -p dist
-          python3 -c "import pathlib, zipfile; z=zipfile.ZipFile('dist/duywifi5gfull.zip','w',zipfile.ZIP_DEFLATED); [z.write(p) for p in pathlib.Path('.').rglob('*') if p.is_file() and p.parts[0] not in ('.git','.github','dist','overlay-src','tools') and not p.name.endswith('.idsig')]; z.close()"
+          bash tools/build_module.sh
           bash tools/offline_smoke_test.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duywifi5gfull-module
+          path: dist/duywifi5gfull.zip
+          if-no-files-found: error
