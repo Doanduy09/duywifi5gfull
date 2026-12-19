@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.7.14 (Exact Whole-File Byte-Sentinel `WATCH_GEN_FILE` Validation)
+- **Whole-File Token Validation (`B1`)**: `watch_still_valid` reads the entire `$WATCH_GEN_FILE` with a trailing `printf x` sentinel (`_gt=$(cat "$WATCH_GEN_FILE" 2>/dev/null && printf x)`) and requires exact whole-file equality (`${WATCH_TOKEN}\n` or `${WATCH_TOKEN}`), rejecting multi-line appends (`TOK\nREPLACED\n`) or trailing blank lines during the 1s poll (`<= 2s` teardown bound).
+
 ## v1.7.13 (Token-Only Silent-Monitor Teardown Supervision Loop & Zero-Fork Builtin `read` Token Check)
 - **Token-Only Silent-Monitor Teardown (`B1`)**: `--watch` supervises `LOOP_PID` (`ip monitor link | while ...`) in a 1s interruptible `while kill -0 "$LOOP_PID"` loop with zero-fork builtin `IFS= read -r _gt < "$WATCH_GEN_FILE"`, calling `cleanup_watch` and exiting in `<= 1s` even when `WATCH_GEN_FILE` changes while `ip monitor link` emits zero events and zero signals arrive.
 
