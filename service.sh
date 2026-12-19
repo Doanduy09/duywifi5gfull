@@ -826,9 +826,19 @@ else
             sleep 1
             i=$((i + 1))
         done
-        WIFI_DUMP=$(dumpsys wifi 2>/dev/null)
-        drv_before=$(printf '%s\n' "$WIFI_DUMP" | grep -m1 'mDriverCountryCode:')
-        ap_active=$(printf '%s\n' "$WIFI_DUMP" | grep -m1 'mCurrentSoftApInfoMap {' | sed 's/.*mCurrentSoftApInfoMap //')
+        WIFI_META=$(dumpsys wifi 2>/dev/null | grep -E 'mDriverCountryCode:|mCurrentSoftApInfoMap \{' | head -n 6)
+        drv_before=$(grep -m1 'mDriverCountryCode:' <<EOF
+$WIFI_META
+EOF
+)
+        ap_active=$(grep -m1 'mCurrentSoftApInfoMap {' <<EOF
+$WIFI_META
+EOF
+)
+        case "$ap_active" in
+            *"mCurrentSoftApInfoMap "*) ap_active=${ap_active#*mCurrentSoftApInfoMap } ;;
+            *) ap_active="" ;;
+        esac
         in_call=0
         if dumpsys telephony.registry 2>/dev/null | grep -qE 'mCallState=[12]'; then
             in_call=1

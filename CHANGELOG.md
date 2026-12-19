@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.7.1 (One UI 7 `mksh` `MAX_ARG_STRLEN` Real-Hardware Fix + Multi-Phone Hardened Release)
+- **Critical (`dumpsys wifi` >128 KB `Argument list too long` Fix on Android `mksh`)**: Caught live on One UI 7 (`Z Flip5` & `Z Flip3`) after multi-hour uptime: Android's `/system/bin/sh` (`mksh`) executes external `/system/bin/printf`, causing `printf '%s\n' "$WIFI_DUMP"` to fail with `E2BIG` (`Argument list too long` > `131,072 bytes`), blanking out `mDriverCountryCode` and `mCurrentSoftApInfoMap` detection. `service.sh` now pipes `dumpsys wifi` directly through `grep -E` and parses via here-doc (`<<EOF`), completely immune to `MAX_ARG_STRLEN` regardless of uptime.
+
 ## v1.7.0 (Multi-Phone Z Flip5 KSU + Z Flip3 Magisk & Multi-Kernel Hardened Release)
 - **Critical (SELinux `apply_ctx` Mount Gate + `vendor_wcnss_service` Sepolicy)**: `post-fs-data.sh` now strictly gates every `mount -o bind` (`WCNSS_qcom_cfg.ini`, `hostapd`, `SoftapOverlay.apk`, `semwifi-service.jar`) on `apply_ctx` (`chcon`) succeeding first, logging `*_ctx_skip` to `mount_skip.log` instead of bind-mounting an `adb_data_file` over `vendor_firmware_file` (e.g. Z Flip3 `/vendor/firmware/wlan/qca_cld/WCNSS_qcom_cfg.ini`) or `system_file`. Expanded `sepolicy.rule` with `vendor_wcnss_service` and `hal_wifi_default` read rules for Magisk defense-in-depth.
 - **Multi-Kernel Smart Qdisc (`BBRv3/BBR + fq`, `CUBIC + fq_codel`, Legacy Non-GKI `5.4` Safe Fallback)**:
