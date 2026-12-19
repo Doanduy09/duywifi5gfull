@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.11" ] && [ "$VCODE" = "181" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.12" ] && [ "$VCODE" = "182" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -234,6 +234,15 @@ ORIG_QDISC_LEDGER="$TMP/qdisc_unread.ledger" PATH="$TMP/fakebin_eio:$PATH" TC_ST
 [ -f "$TMP/qdisc_unread.ledger" ] && [ ! -f "$TMP/qdisc_unread.ledger.keep" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_unread.ledger" \
   && pass "stub tc: ledger open/EIO read failure preserves original ledger untouched" || fail "stub tc: ledger open/EIO read failure corrupted ledger"
 
+# 9h) unusable TMPDIR (/nonexistent_ro_tmpdir) + zero here-docs anywhere in service.sh / uninstall.sh
+! grep -q '<<' "$ROOT/uninstall.sh" && ! grep -q '<<EOF' "$ROOT/service.sh" \
+  && pass "zero here-documents (<<EOF) in service.sh and uninstall.sh" || fail "here-doc remains in runtime scripts"
+echo "wlan0|parent|1:2|pfifo_fast" > "$TMP/qdisc_badtmp.ledger"
+TMPDIR="$TMP/nonexistent_ro_tmpdir" ORIG_QDISC_LEDGER="$TMP/qdisc_badtmp.ledger" PATH="$TMP/fakebin_fail:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_fail" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger"
+[ -f "$TMP/qdisc_badtmp.ledger" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_badtmp.ledger" \
+  && pass "stub tc: unusable TMPDIR still parses ledger in-memory and preserves unresolved ledger" || fail "stub tc: unusable TMPDIR lost ledger"
+
 # 10) Multi-contender + SIGTERM non-overlap handoff test (signaled holder NEVER executes post-signal actions!)
 cat > "$TMP/flock_worker.sh" <<'EOF'
 #!/bin/sh
@@ -290,5 +299,58 @@ rm -f "$TMP/w_gen" "$TMP/w_pid"
 wait "$P_EMB"
 [ ! -f "$TMP/w_pid" ] \
   && pass "embryonic pre-exec watcher exits immediately when WATCH_GEN_FILE invalidated" || fail "embryonic watcher wrote PIDFILE"
+
+# 10c) Active watcher with quiet 8s ip-monitor producer exits in <=3s on generation invalidation AND reaps ip child PID!
+mkdir -p "$TMP/fakebin_ip"
+cat > "$TMP/fakebin_ip/ip" <<EOF
+#!/bin/sh
+echo "\$\$" > "$TMP/ip_started.pid"
+sleep 0.4
+echo "2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP"
+exec sleep 8
+EOF
+chmod +x "$TMP/fakebin_ip/ip"
+rm -f "$TMP/ip_started.pid"
+echo "TOK_LIVE" > "$TMP/w_gen"
+PATH="$TMP/fakebin_ip:$PATH" /bin/sh "$TMP/svc_watch_test.sh" --watch 06 1e 8000000 0 TOK_LIVE </dev/null >/dev/null 2>&1 &
+P_WLIVE=$!
+for _wi in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  [ -s "$TMP/ip_started.pid" ] && break
+  sleep 0.1
+done
+T_W0=$(date +%s)
+rm -f "$TMP/w_gen"
+wait "$P_WLIVE" || true
+T_W1=$(date +%s)
+sleep 0.1
+IP_PID1=$(cat "$TMP/ip_started.pid" 2>/dev/null || echo "")
+[ -n "$IP_PID1" ] && [ $((T_W1 - T_W0)) -le 3 ] && ! kill -0 "$IP_PID1" 2>/dev/null \
+  && pass "active watcher invalidation kills quiet ip-monitor PID $IP_PID1 immediately ($((T_W1 - T_W0))s)" \
+  || fail "active watcher invalidation left ip-monitor alive or waited $((T_W1 - T_W0))s"
+
+# 10d) Active watcher with 100%-silent 8s ip-monitor producer exits in <=2s on external SIGTERM AND reaps ip child PID!
+cat > "$TMP/fakebin_ip/ip" <<EOF
+#!/bin/sh
+echo "\$\$" > "$TMP/ip_silent.pid"
+exec sleep 8
+EOF
+chmod +x "$TMP/fakebin_ip/ip"
+rm -f "$TMP/ip_silent.pid"
+echo "TOK_SILENT" > "$TMP/w_gen"
+PATH="$TMP/fakebin_ip:$PATH" /bin/sh "$TMP/svc_watch_test.sh" --watch 06 1e 8000000 0 TOK_SILENT </dev/null >/dev/null 2>&1 &
+P_WSIL=$!
+for _wi in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  [ -s "$TMP/ip_silent.pid" ] && break
+  sleep 0.1
+done
+T_S0=$(date +%s)
+kill -TERM "$P_WSIL" 2>/dev/null || true
+wait "$P_WSIL" || true
+T_S1=$(date +%s)
+sleep 0.1
+IP_PID2=$(cat "$TMP/ip_silent.pid" 2>/dev/null || echo "")
+[ -n "$IP_PID2" ] && [ $((T_S1 - T_S0)) -le 2 ] && ! kill -0 "$IP_PID2" 2>/dev/null \
+  && pass "external SIGTERM kills watcher + 100%-silent ip-monitor PID $IP_PID2 immediately ($((T_S1 - T_S0))s)" \
+  || fail "external SIGTERM left silent ip-monitor alive or waited $((T_S1 - T_S0))s"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

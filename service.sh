@@ -218,7 +218,7 @@ drop_qdisc_ledger_prefix() {
 # - Strictly skips interfaces when 'clsact', 'ingress', 'noqueue' (ap_br_*), or any foreign shaper (cake/htb/tbf) is present.
 # - Write-ahead records exact pre-change slots in .orig_qdisc_ledger BEFORE calling tc qdisc replace.
 ensure_smart_qdisc_on_iface() {
-    local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind qhandle qwhere qparent
+    local dev="$1" want_qd="${2:-fq}" qout _qrem ql qkw qkind qhandle qwhere qparent
     local has_mq=0 root_kind="" had_prior=0
     case "$want_qd" in
         fq|fq_codel) ;;
@@ -228,10 +228,16 @@ ensure_smart_qdisc_on_iface() {
     [ -d "/sys/class/net/$dev" ] || return 0
     qout=$(tc qdisc show dev "$dev" 2>/dev/null)
     [ -z "$qout" ] && return 0
-    # Pass 1: Strict ownership & clsact guard — leave iface 100% untouched if clsact/noqueue/foreign qdisc exists
-    while IFS= read -r ql; do
+    # Pass 1: Zero-heredoc in-memory scan (immune to unusable TMPDIR) — skip if clsact/noqueue/foreign qdisc exists
+    _qrem="${qout}
+"
+    while [ -n "$_qrem" ]; do
+        ql="${_qrem%%
+*}"
+        _qrem="${_qrem#*
+}"
         [ -z "$ql" ] && continue
-        set -- $ql
+        set -f; set -- $ql; set +f
         qkw="$1"
         qkind="$2"
         [ "$qkw" = "qdisc" ] || continue
@@ -240,14 +246,18 @@ ensure_smart_qdisc_on_iface() {
             pfifo_fast|fq|fq_codel) [ "$4" = "root" ] && root_kind="$qkind" ;;
             *) return 0 ;;
         esac
-    done <<EOF
-$qout
-EOF
+    done
     # Pass 2: Write-ahead ledger + per-leaf replacement on addressable mq leaves (or single-queue stock root)
     if [ "$has_mq" = "1" ]; then
-        while IFS= read -r ql; do
+        _qrem="${qout}
+"
+        while [ -n "$_qrem" ]; do
+            ql="${_qrem%%
+*}"
+            _qrem="${_qrem#*
+}"
             [ -z "$ql" ] && continue
-            set -- $ql
+            set -f; set -- $ql; set +f
             qkw="$1"
             qkind="$2"
             qhandle="$3"
@@ -267,9 +277,7 @@ EOF
                         ;;
                 esac
             fi
-        done <<EOF
-$qout
-EOF
+        done
     else
         if [ "$root_kind" = "pfifo_fast" ] || { [ "$want_qd" = "fq" ] && [ "$root_kind" = "fq_codel" ]; }; then
             had_prior=0
@@ -284,14 +292,29 @@ EOF
 }
 
 restore_qdisc_from_ledger() {
-    local l_dev l_mode l_parent l_old qout ql _skip _has_mq _root_k _cur_pk _restored keepf _ledger_data
+    local l_dev l_mode l_parent l_old _rem _line _r qout _qrem ql _skip _has_mq _root_k _cur_pk _restored keepf _ledger_data
     local _any_unresolved=0 _keep_err=0
     [ -f "$ORIG_QDISC_LEDGER" ] || return 0
     command -v tc >/dev/null 2>&1 || return 1
     _ledger_data=$(cat "$ORIG_QDISC_LEDGER" 2>/dev/null) || return 1
     keepf="${ORIG_QDISC_LEDGER}.keep"
     : > "$keepf" 2>/dev/null || return 1
-    while IFS='|' read -r l_dev l_mode l_parent l_old || [ -n "$l_dev" ]; do
+    # Pure in-memory parameter-expansion iteration: zero here-doc temp files (100% immune to broken/RO TMPDIR on mksh)
+    _rem="${_ledger_data}
+"
+    while [ -n "$_rem" ]; do
+        _line="${_rem%%
+*}"
+        _rem="${_rem#*
+}"
+        [ -z "$_line" ] && continue
+        case "$_line" in
+            *"|"*"|"*"|"*) ;;
+            *) continue ;;
+        esac
+        l_dev="${_line%%"|"*}"; _r="${_line#*"|"}"
+        l_mode="${_r%%"|"*}"; _r="${_r#*"|"}"
+        l_parent="${_r%%"|"*}"; l_old="${_r#*"|"}"
         [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
         _restored=0
         if [ -d "/sys/class/net/$l_dev" ]; then
@@ -301,9 +324,15 @@ restore_qdisc_from_ledger() {
                 _has_mq=0
                 _root_k=""
                 _cur_pk=""
-                while IFS= read -r ql; do
+                _qrem="${qout}
+"
+                while [ -n "$_qrem" ]; do
+                    ql="${_qrem%%
+*}"
+                    _qrem="${_qrem#*
+}"
                     [ -z "$ql" ] && continue
-                    set -- $ql
+                    set -f; set -- $ql; set +f
                     [ "$1" = "qdisc" ] || continue
                     case "$2" in
                         mq) _has_mq=1 ;;
@@ -313,9 +342,7 @@ restore_qdisc_from_ledger() {
                             ;;
                         *) _skip=1; break ;;
                     esac
-                done <<EOF
-$qout
-EOF
+                done
                 if [ "$_skip" = "0" ]; then
                     if [ "$l_mode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
                         if [ "$_root_k" = "$l_old" ] || tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1; then
@@ -335,9 +362,7 @@ EOF
                 _keep_err=1
             fi
         fi
-    done <<EOF
-$_ledger_data
-EOF
+    done
     if [ "$_keep_err" = "1" ]; then
         rm -f "$keepf" 2>/dev/null
         return 1
@@ -707,10 +732,32 @@ if [ "$1" = "--restore-net" ]; then
     exit 0
 fi
 
-# Watcher sub-mode: ultra-low-CPU event-driven netlink monitor with generation-token & flock-serialized tuning
+# Watcher sub-mode: ultra-low-CPU event-driven netlink monitor with generation-token, flock-serialized tuning & interruptible wait
 if [ "$1" = "--watch" ]; then
+    LOOP_PID=""
+    W_SELF="$$"
+    SH_W=$(command -v sh 2>/dev/null)
+    [ -z "$SH_W" ] && SH_W="/system/bin/sh"
+    kill_children_of() {
+        local _p="$1" _st _s _cp _rest
+        [ -n "$_p" ] || return 0
+        pkill -P "$_p" 2>/dev/null
+        for _st in /proc/[0-9]*/stat; do
+            [ -r "$_st" ] || continue
+            _s=$(cat "$_st" 2>/dev/null) || continue
+            _cp=${_s%% (*}
+            _rest=${_s#*) }
+            set -f; set -- $_rest; set +f
+            [ "$2" = "$_p" ] && [ "$_cp" != "$$" ] && kill -TERM "$_cp" 2>/dev/null
+        done
+    }
+    cleanup_watch() {
+        [ -n "$LOOP_PID" ] && kill_children_of "$LOOP_PID"
+        [ -n "$LOOP_PID" ] && kill -TERM "$LOOP_PID" 2>/dev/null
+        kill_children_of "$$"
+    }
     trap '' HUP
-    trap 'pkill -P $$ 2>/dev/null' EXIT
+    trap 'cleanup_watch' EXIT
     trap 'exit 0' INT TERM
     BAL_MASK="$2"
     PERF_MASK="$3"
@@ -751,125 +798,137 @@ if [ "$1" = "--watch" ]; then
     WANT_CC=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
     if command -v ip >/dev/null 2>&1; then
         while watch_still_valid; do
-            last_ts=0
-            last_cell_cc_ts=0
-            ip monitor link 2>/dev/null | while IFS= read -r line; do
-                watch_still_valid || { kill -TERM "$$" 2>/dev/null; exit 0; }
-                # Ignore link-layer detail lines; handle tether DOWN/Deleted only for auto-RPS downshift
-                case "$line" in
-                    *"link/"*) continue ;;
-                esac
-                is_down=0
-                case "$line" in
-                    Deleted*|*"NO-CARRIER"*|*" state DOWN "*) is_down=1 ;;
-                esac
-                if [ "$is_down" = "1" ]; then
-                    # In RPS_PROFILE=auto, downshift from PERF_MASK -> BAL_MASK cleanly when tether turns off
-                    if [ "$RPS_PROFILE" = "auto" ] && [ "$CUR_RPS_MASK" != "$BAL_MASK" ]; then
-                        case "$line" in
-                            *swlan*|*ap_br_*|*ap[0-9]*|*wlan[1-9]*|*rndis*|*ncm*)
-                                if ! is_tether_active; then
-                                    CUR_RPS_MASK="$BAL_MASK"
-                                    (
-                                        flock -x -n 0 2>/dev/null || exit 0
-                                        watch_still_valid || exit 10
-                                        apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
-                                    ) <>"$LOCKFILE"
-                                    [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
-                                fi
-                                ;;
-                        esac
-                    fi
-                    continue
-                fi
-                # Only react to genuine link-up events
-                case "$line" in
-                    *"LOWER_UP"*|*" state UP "*|*"POINTOPOINT"*"UP"*) ;;
-                    *) continue ;;
-                esac
-                set -- $line
-                iface=${2%:}
-                iface=${iface%@*}
-                tag=""
-                case "$iface" in
-                    rmnet*|v4-rmnet*|ccmni*|v4-ccmni*) tag="cell" ;;
-                    swlan*|ap[0-9]*|ap_br_*|wlan[1-9]*) tag="swlan" ;;
-                    wlan0) tag="wlan" ;;
-                    rndis*|ncm*) tag="usb" ;;
-                    tun*|ppp*) tag="vpn" ;;
-                esac
-                [ -z "$tag" ] && continue
-                # Fast-path per-interface tuning runs IMMEDIATELY on every link-up under non-blocking flock + generation check
-                if [ "$tag" != "vpn" ]; then
-                    (
-                        flock -x -n 0 2>/dev/null || exit 0
-                        watch_still_valid || exit 10
-                        apply_rps_on_iface "$iface" "$CUR_RPS_MASK"
-                        if [ "$NET_TUNING" = "1" ]; then
-                            LIVE_DEF_QD=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
-                            if [ "$LIVE_DEF_QD" = "fq" ] || [ "$LIVE_DEF_QD" = "fq_codel" ]; then
-                                ensure_smart_qdisc_on_iface "$iface" "$LIVE_DEF_QD"
-                                [ "$tag" = "cell" ] && ensure_smart_qdisc_on_iface "rmnet_ipa0" "$LIVE_DEF_QD"
-                            fi
+            (
+                SUB_PID=$("$SH_W" -c 'echo $PPID' 2>/dev/null)
+                stop_watch_loop() {
+                    [ -n "$SUB_PID" ] && kill_children_of "$SUB_PID"
+                    [ -n "$SUB_PID" ] && kill -TERM "$SUB_PID" 2>/dev/null
+                    kill -TERM "$W_SELF" 2>/dev/null
+                    exit 0
+                }
+                last_ts=0
+                last_cell_cc_ts=0
+                ip monitor link 2>/dev/null | while IFS= read -r line; do
+                    watch_still_valid || stop_watch_loop
+                    # Ignore link-layer detail lines; handle tether DOWN/Deleted only for auto-RPS downshift
+                    case "$line" in
+                        *"link/"*) continue ;;
+                    esac
+                    is_down=0
+                    case "$line" in
+                        Deleted*|*"NO-CARRIER"*|*" state DOWN "*) is_down=1 ;;
+                    esac
+                    if [ "$is_down" = "1" ]; then
+                        # In RPS_PROFILE=auto, downshift from PERF_MASK -> BAL_MASK cleanly when tether turns off
+                        if [ "$RPS_PROFILE" = "auto" ] && [ "$CUR_RPS_MASK" != "$BAL_MASK" ]; then
+                            case "$line" in
+                                *swlan*|*ap_br_*|*ap[0-9]*|*wlan[1-9]*|*rndis*|*ncm*)
+                                    if ! is_tether_active; then
+                                        CUR_RPS_MASK="$BAL_MASK"
+                                        (
+                                            flock -x -n 0 2>/dev/null || exit 0
+                                            watch_still_valid || exit 10
+                                            apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                                        ) <>"$LOCKFILE"
+                                        [ "$?" -eq 10 ] && stop_watch_loop
+                                    fi
+                                    ;;
+                            esac
                         fi
-                    ) <>"$LOCKFILE"
-                    [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
-                fi
-                now_ts=$(date +%s 2>/dev/null)
-                # Global 2s cooldown rate-limits cluster gearshift, sysctl drift checks & Wi-Fi Country Code IPC
-                if [ -z "$now_ts" ] || [ $((now_ts - last_ts)) -ge 2 ]; then
-                    [ -n "$now_ts" ] && last_ts=$now_ts
-                    NEW_RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
-                    if [ "$NEW_RPS_MASK" != "$CUR_RPS_MASK" ]; then
-                        CUR_RPS_MASK="$NEW_RPS_MASK"
+                        continue
+                    fi
+                    # Only react to genuine link-up events
+                    case "$line" in
+                        *"LOWER_UP"*|*" state UP "*|*"POINTOPOINT"*"UP"*) ;;
+                        *) continue ;;
+                    esac
+                    set -- $line
+                    iface=${2%:}
+                    iface=${iface%@*}
+                    tag=""
+                    case "$iface" in
+                        rmnet*|v4-rmnet*|ccmni*|v4-ccmni*) tag="cell" ;;
+                        swlan*|ap[0-9]*|ap_br_*|wlan[1-9]*) tag="swlan" ;;
+                        wlan0) tag="wlan" ;;
+                        rndis*|ncm*) tag="usb" ;;
+                        tun*|ppp*) tag="vpn" ;;
+                    esac
+                    [ -z "$tag" ] && continue
+                    # Fast-path per-interface tuning runs IMMEDIATELY on every link-up under non-blocking flock + generation check
+                    if [ "$tag" != "vpn" ]; then
                         (
                             flock -x -n 0 2>/dev/null || exit 0
                             watch_still_valid || exit 10
-                            apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                            apply_rps_on_iface "$iface" "$CUR_RPS_MASK"
+                            if [ "$NET_TUNING" = "1" ]; then
+                                LIVE_DEF_QD=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
+                                if [ "$LIVE_DEF_QD" = "fq" ] || [ "$LIVE_DEF_QD" = "fq_codel" ]; then
+                                    ensure_smart_qdisc_on_iface "$iface" "$LIVE_DEF_QD"
+                                    [ "$tag" = "cell" ] && ensure_smart_qdisc_on_iface "rmnet_ipa0" "$LIVE_DEF_QD"
+                                fi
+                            fi
                         ) <>"$LOCKFILE"
-                        [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
-                    elif [ "$NET_TUNING" = "1" ]; then
-                        cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
-                        cur_ns=$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)
-                        if [ -n "$WANT_CC" ] && { [ "$cur_cc" != "$WANT_CC" ] || [ "$cur_ns" != "131072" ]; }; then
+                        [ "$?" -eq 10 ] && stop_watch_loop
+                    fi
+                    now_ts=$(date +%s 2>/dev/null)
+                    # Global 2s cooldown rate-limits cluster gearshift, sysctl drift checks & Wi-Fi Country Code IPC
+                    if [ -z "$now_ts" ] || [ $((now_ts - last_ts)) -ge 2 ]; then
+                        [ -n "$now_ts" ] && last_ts=$now_ts
+                        NEW_RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
+                        if [ "$NEW_RPS_MASK" != "$CUR_RPS_MASK" ]; then
+                            CUR_RPS_MASK="$NEW_RPS_MASK"
                             (
                                 flock -x -n 0 2>/dev/null || exit 0
                                 watch_still_valid || exit 10
                                 apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
                             ) <>"$LOCKFILE"
-                            [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
+                            [ "$?" -eq 10 ] && stop_watch_loop
+                        elif [ "$NET_TUNING" = "1" ]; then
+                            cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
+                            cur_ns=$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)
+                            if [ -n "$WANT_CC" ] && { [ "$cur_cc" != "$WANT_CC" ] || [ "$cur_ns" != "131072" ]; }; then
+                                (
+                                    flock -x -n 0 2>/dev/null || exit 0
+                                    watch_still_valid || exit 10
+                                    apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                                ) <>"$LOCKFILE"
+                                [ "$?" -eq 10 ] && stop_watch_loop
+                            fi
+                        fi
+                        # Re-enforce Country Code on STA/SoftAP up OR cellular reconnect (rate-limited 30s for cell)
+                        if [ "$WIFI_COUNTRY" != "AUTO" ]; then
+                            do_cc=0
+                            case "$tag" in
+                                wlan|swlan) do_cc=1 ;;
+                                cell)
+                                    if [ -z "$now_ts" ] || [ $((now_ts - last_cell_cc_ts)) -ge 30 ]; then
+                                        [ -n "$now_ts" ] && last_cell_cc_ts=$now_ts
+                                        do_cc=1
+                                    fi
+                                    ;;
+                            esac
+                            if [ "$do_cc" = "1" ]; then
+                                (
+                                    flock -x -n 0 2>/dev/null || exit 0
+                                    watch_still_valid || exit 10
+                                    cur_wcc=$(cmd wifi get-country-code 2>/dev/null)
+                                    case "$cur_wcc" in
+                                        *"= $WIFI_COUNTRY"*) ;;
+                                        *)
+                                            cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+                                            touch "$CC_MARKER" 2>/dev/null
+                                            ;;
+                                    esac
+                                ) <>"$LOCKFILE"
+                                [ "$?" -eq 10 ] && stop_watch_loop
+                            fi
                         fi
                     fi
-                    # Re-enforce Country Code on STA/SoftAP up OR cellular reconnect (rate-limited 30s for cell)
-                    if [ "$WIFI_COUNTRY" != "AUTO" ]; then
-                        do_cc=0
-                        case "$tag" in
-                            wlan|swlan) do_cc=1 ;;
-                            cell)
-                                if [ -z "$now_ts" ] || [ $((now_ts - last_cell_cc_ts)) -ge 30 ]; then
-                                    [ -n "$now_ts" ] && last_cell_cc_ts=$now_ts
-                                    do_cc=1
-                                fi
-                                ;;
-                        esac
-                        if [ "$do_cc" = "1" ]; then
-                            (
-                                flock -x -n 0 2>/dev/null || exit 0
-                                watch_still_valid || exit 10
-                                cur_wcc=$(cmd wifi get-country-code 2>/dev/null)
-                                case "$cur_wcc" in
-                                    *"= $WIFI_COUNTRY"*) ;;
-                                    *)
-                                        cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
-                                        touch "$CC_MARKER" 2>/dev/null
-                                        ;;
-                                esac
-                            ) <>"$LOCKFILE"
-                            [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
-                        fi
-                    fi
-                fi
-            done
+                done
+            ) &
+            LOOP_PID=$!
+            wait "$LOOP_PID" 2>/dev/null
+            LOOP_PID=""
             watch_still_valid || break
             sleep 5
         done
@@ -1030,14 +1089,20 @@ else
             i=$((i + 1))
         done
         WIFI_META=$(dumpsys wifi 2>/dev/null | grep -E 'mDriverCountryCode:|mCurrentSoftApInfoMap \{' | head -n 6)
-        drv_before=$(grep -m1 'mDriverCountryCode:' <<EOF
-$WIFI_META
-EOF
-)
-        ap_line=$(grep -m1 'mCurrentSoftApInfoMap {' <<EOF
-$WIFI_META
-EOF
-)
+        drv_before=""
+        ap_line=""
+        _wrem="${WIFI_META}
+"
+        while [ -n "$_wrem" ]; do
+            _wl="${_wrem%%
+*}"
+            _wrem="${_wrem#*
+}"
+            case "$_wl" in
+                *mDriverCountryCode:*) [ -z "$drv_before" ] && drv_before="$_wl" ;;
+                *"mCurrentSoftApInfoMap {"*) [ -z "$ap_line" ] && ap_line="$_wl" ;;
+            esac
+        done
         ap_known_idle=0
         case "$ap_line" in
             *"mCurrentSoftApInfoMap {}"*)

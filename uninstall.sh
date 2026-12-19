@@ -110,7 +110,22 @@ if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
         if : > "$_keepf" 2>/dev/null; then
             _any_unres=0
             _keep_err=0
-            while IFS='|' read -r _ldev _lmode _lparent _lold || [ -n "$_ldev" ]; do
+            # Pure in-memory parameter-expansion iteration: zero here-doc temp files (100% immune to broken/RO TMPDIR on mksh)
+            _rem="${_ledger_data}
+"
+            while [ -n "$_rem" ]; do
+                _line="${_rem%%
+*}"
+                _rem="${_rem#*
+}"
+                [ -z "$_line" ] && continue
+                case "$_line" in
+                    *"|"*"|"*"|"*) ;;
+                    *) continue ;;
+                esac
+                _ldev="${_line%%"|"*}"; _r="${_line#*"|"}"
+                _lmode="${_r%%"|"*}"; _r="${_r#*"|"}"
+                _lparent="${_r%%"|"*}"; _lold="${_r#*"|"}"
                 [ -n "$_ldev" ] && [ -n "$_lold" ] || continue
                 _restored=0
                 if [ -d "/sys/class/net/$_ldev" ]; then
@@ -120,9 +135,15 @@ if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
                         _has_mq=0
                         _root_k=""
                         _cur_pk=""
-                        while IFS= read -r _ql; do
+                        _qrem="${_qout}
+"
+                        while [ -n "$_qrem" ]; do
+                            _ql="${_qrem%%
+*}"
+                            _qrem="${_qrem#*
+}"
                             [ -z "$_ql" ] && continue
-                            set -- $_ql
+                            set -f; set -- $_ql; set +f
                             [ "$1" = "qdisc" ] || continue
                             case "$2" in
                                 mq) _has_mq=1 ;;
@@ -132,9 +153,7 @@ if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
                                     ;;
                                 *) _skip_if=1; break ;;
                             esac
-                        done <<EOF
-$_qout
-EOF
+                        done
                         if [ "$_skip_if" = "0" ]; then
                             if [ "$_lmode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
                                 if [ "$_root_k" = "$_lold" ] || tc qdisc replace dev "$_ldev" root "$_lold" >/dev/null 2>&1; then
@@ -154,9 +173,7 @@ EOF
                         _keep_err=1
                     fi
                 fi
-            done <<EOF
-$_ledger_data
-EOF
+            done
             if [ "$_keep_err" = "1" ]; then
                 rm -f "$_keepf" 2>/dev/null
             elif [ "$_any_unres" = "1" ]; then
