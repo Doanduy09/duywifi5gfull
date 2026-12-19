@@ -37,8 +37,8 @@ read_install_cfg() {
 }
 
 patch_wcnss_ini() {
-    local src="$1" dst="$2" ignore_cac="$3" router_max="${4:-1}"
-    local cur_w target_w cur_p target_p cur_med tune_bus=1 cac_val=1 rmax_val=1 k
+    local src="$1" dst="$2" ignore_cac="${3:-0}" router_max="${4:-1}"
+    local cur_w target_w cur_p target_p cur_med tune_bus=1 cac_val=0 rmax_val=1 k
     cp -f "$src" "$dst" || return 1
     sed -i 's/\r$//' "$dst"
 
@@ -54,7 +54,7 @@ patch_wcnss_ini() {
     cur_med=$(awk -F= '/^[[:blank:]]*gBusBandwidthMediumThreshold[[:blank:]]*=/{sub(/#.*/,"",$2); gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
     [ -n "$cur_med" ] && [ "$cur_med" -ge 1000 ] 2>/dev/null && tune_bus=0
 
-    [ "$ignore_cac" = "0" ] && cac_val=0
+    [ "$ignore_cac" = "1" ] && cac_val=1
     [ "$router_max" = "0" ] && rmax_val=0
 
     # Strip existing keys cleanly using POSIX [[:blank:]] (Toybox/BusyBox BRE safe!)
@@ -137,7 +137,7 @@ patch_wcnss_ini() {
     return 0
 }
 
-IGNORE_CAC=$(read_install_cfg IGNORE_CAC 1)
+IGNORE_CAC=$(read_install_cfg IGNORE_CAC 0)
 ROUTER_MAX=$(read_install_cfg ROUTER_MAX 1)
 
 # 1. Dynamic Qualcomm WCNSS_qcom_cfg.ini tuning (Samsung Flip3/4/5/S23/S24/S25/Fold, OnePlus, Xiaomi)

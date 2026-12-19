@@ -22,10 +22,10 @@ read_cfg() {
     [ -n "$val" ] && echo "$val" || echo "$def"
 }
 
-WIFI_COUNTRY=$(read_cfg WIFI_COUNTRY US | tr 'a-z' 'A-Z')
+WIFI_COUNTRY=$(read_cfg WIFI_COUNTRY AUTO | tr 'a-z' 'A-Z')
 case "$WIFI_COUNTRY" in
     AUTO|[A-Z][A-Z]) ;;
-    *) WIFI_COUNTRY="US" ;;
+    *) WIFI_COUNTRY="AUTO" ;;
 esac
 FULL_5G_NO_PSM=$(read_cfg FULL_5G_NO_PSM 1)
 NET_TUNING=$(read_cfg NET_TUNING 1)
@@ -181,9 +181,11 @@ read_orig_rps() {
 
 # Topology-aware Smart Qdisc helper (FQ for BBR/BBRv3, fq_codel for CUBIC when compiled in kernel):
 # - NEVER flattens multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet) into single-queue!
-# - Preserves 'noqueue' bridges (ap_br_*), Android eBPF 'clsact ffff:', VPN 'tun*', and custom shapers (cake/htb/tbf).
+# - Strictly skips interfaces when 'clsact', 'ingress', 'noqueue' (ap_br_*), or any foreign shaper (cake/htb/tbf) is present.
+# - Replaces per-leaf 'parent M:N' on addressable 'mq' trees without touching already-upgraded leaves or 'root mq'.
 ensure_smart_qdisc_on_iface() {
-    local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind
+    local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind qhandle qwhere qparent
+    local has_mq=0 need_root_mq=0
     case "$want_qd" in
         fq|fq_codel) ;;
         *) return 0 ;;
@@ -192,7 +194,7 @@ ensure_smart_qdisc_on_iface() {
     [ -d "/sys/class/net/$dev" ] || return 0
     qout=$(tc qdisc show dev "$dev" 2>/dev/null)
     [ -z "$qout" ] && return 0
-    # Strict ownership guard: if ANY qdisc on this iface is a custom/foreign shaper, leave iface 100% untouched!
+    # Pass 1: Strict ownership & clsact guard — leave iface 100% untouched if clsact/noqueue/foreign qdisc exists
     while IFS= read -r ql; do
         [ -z "$ql" ] && continue
         set -- $ql
@@ -200,32 +202,46 @@ ensure_smart_qdisc_on_iface() {
         qkind="$2"
         [ "$qkw" = "qdisc" ] || continue
         case "$qkind" in
-            mq|pfifo_fast|fq|fq_codel|clsact|ingress) ;;
-            noqueue) return 0 ;;
+            mq) has_mq=1 ;;
+            pfifo_fast|fq|fq_codel) ;;
             *) return 0 ;;
         esac
     done <<EOF
 $qout
 EOF
-    case "$qout" in
-        *"qdisc mq "*)
-            if [ "$want_qd" = "fq" ]; then
-                case "$qout" in
-                    *"qdisc pfifo_fast "*|*"qdisc fq_codel "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
-                esac
-            else
-                case "$qout" in
-                    *"qdisc pfifo_fast "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
+    # Pass 2: Per-leaf replacement on mq (or root replacement on single-queue stock interfaces)
+    if [ "$has_mq" = "1" ]; then
+        while IFS= read -r ql; do
+            [ -z "$ql" ] && continue
+            set -- $ql
+            qkw="$1"
+            qkind="$2"
+            qhandle="$3"
+            qwhere="$4"
+            qparent="$5"
+            [ "$qkw" = "qdisc" ] && [ "$qwhere" = "parent" ] && [ -n "$qparent" ] || continue
+            if [ "$qkind" = "pfifo_fast" ] || { [ "$want_qd" = "fq" ] && [ "$qkind" = "fq_codel" ]; }; then
+                case "$qparent" in
+                    :*) need_root_mq=1 ;;
+                    *) tc qdisc replace dev "$dev" parent "$qparent" "$want_qd" >/dev/null 2>&1 ;;
                 esac
             fi
-            ;;
-        *"qdisc pfifo_fast "*)
-            tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1
-            ;;
-        *"qdisc fq_codel "*)
-            [ "$want_qd" = "fq" ] && tc qdisc replace dev "$dev" root fq >/dev/null 2>&1
-            ;;
-    esac
+        done <<EOF
+$qout
+EOF
+        if [ "$need_root_mq" = "1" ]; then
+            tc qdisc replace dev "$dev" root handle 1: mq >/dev/null 2>&1
+        fi
+    else
+        case "$qout" in
+            *"qdisc pfifo_fast "*)
+                tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1
+                ;;
+            *"qdisc fq_codel "*)
+                [ "$want_qd" = "fq" ] && tc qdisc replace dev "$dev" root fq >/dev/null 2>&1
+                ;;
+        esac
+    fi
 }
 
 ensure_fq_on_iface() {

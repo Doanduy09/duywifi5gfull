@@ -26,11 +26,11 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.3" ] && [ "$VCODE" = "173" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.4" ] && [ "$VCODE" = "174" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
-grep -q '^WIFI_COUNTRY=US$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=US" || fail "WIFI_COUNTRY"
-grep -q '^IGNORE_CAC=1$' "$ROOT/config.conf" && pass "default IGNORE_CAC=1" || fail "IGNORE_CAC"
+grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
+grep -q '^IGNORE_CAC=0$' "$ROOT/config.conf" && pass "default IGNORE_CAC=0" || fail "IGNORE_CAC"
 grep -q '^RPS_PROFILE=auto$' "$ROOT/config.conf" && pass "default RPS_PROFILE=auto" || fail "RPS_PROFILE"
 grep -q '^ROUTER_MAX=1$' "$ROOT/config.conf" && pass "default ROUTER_MAX=1" || fail "ROUTER_MAX"
 grep -q 'config_wifiFrameworkSoftApShutDownIdleInstanceInBridgedModeTimeoutMillisecond">86400000' "$ROOT/overlay-src/res/values/integers.xml" \
@@ -93,7 +93,7 @@ ZIP="$ROOT/dist/duywifi5gfull.zip"
 if [ -f "$ZIP" ]; then
   unzip -l "$ZIP" | grep -q 'common/SoftapOverlay.apk' && pass "zip has SoftapOverlay.apk" || fail "zip SoftapOverlay"
   unzip -l "$ZIP" | grep -q 'common/DuySoftapOverlay.apk' && pass "zip has DuySoftapOverlay.apk" || fail "zip DuySoftapOverlay"
-  unzip -p "$ZIP" config.conf | grep -q '^WIFI_COUNTRY=US$' && pass "zip config US" || fail "zip config"
+  unzip -p "$ZIP" config.conf | grep -q '^WIFI_COUNTRY=AUTO$' && pass "zip config AUTO" || fail "zip config"
   unzip -p "$ZIP" module.prop | grep -q "^version=${VER}$" && pass "zip version $VER" || fail "zip version"
   ! unzip -l "$ZIP" | grep -q '\.idsig' && pass "zip has no idsig" || fail "zip idsig"
 else
@@ -113,9 +113,56 @@ grep -q 'ensure_smart_qdisc_on_iface' "$ROOT/service.sh" && pass "service multi-
 grep -q 'ORIG_CONNTRACK' "$ROOT/service.sh" && pass "service ORIG_CONNTRACK snapshot/restore" || fail "ORIG_CONNTRACK"
 grep -q 'wcnss_ini_ctx_skip' "$ROOT/post-fs-data.sh" && pass "post-fs-data SELinux apply_ctx mount gate" || fail "apply_ctx gate"
 grep -q 'ini.stock_sha256' "$ROOT/post-fs-data.sh" && pass "post-fs-data OTA INI refresh" || fail "OTA INI refresh"
-! grep -q 'vendor_wcnss_service' "$ROOT/sepolicy.rule" && pass "sepolicy least-privilege (no broad vendor_wcnss_service adb_data_file)" || fail "sepolicy overbroad"
+! grep -q 'adb_data_file' "$ROOT/sepolicy.rule" && pass "sepolicy zero adb_data_file grants" || fail "sepolicy adb_data_file"
 ! grep -q 'printf.*WIFI_DUMP' "$ROOT/service.sh" && pass "service dumpsys wifi immune to mksh 128KB MAX_ARG_STRLEN" || fail "WIFI_DUMP ARG_MAX hazard"
 grep -q 'cmd wifi start-scan' "$ROOT/service.sh" && pass "service screen-off Wi-Fi auto-reconnect scan trigger" || fail "start-scan trigger"
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
+
+# 9) Stubbed tc tests for ensure_smart_qdisc_on_iface (clsact skip, foreign shaper skip, mixed mq per-leaf)
+sed -n '/^ensure_smart_qdisc_on_iface()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
+mkdir -p "$TMP/fakesys/wlan0" "$TMP/fakebin"
+sed "s|/sys/class/net/|$TMP/fakesys/|g" "$TMP/qdisc_fn.sh" > "$TMP/qdisc_fn_test.sh"
+cat > "$TMP/fakebin/tc" <<'EOF'
+#!/bin/sh
+if [ "$1" = "qdisc" ] && [ "$2" = "show" ]; then
+  cat "$TC_STUB_OUT"
+  exit 0
+fi
+echo "$*" >> "$TC_CALL_LOG"
+exit 0
+EOF
+chmod +x "$TMP/fakebin/tc"
+
+# 9a) clsact + stock leaf -> MUST emit 0 tc replace calls
+: > "$TMP/tc_calls_clsact"
+cat > "$TMP/tc_out_clsact" <<'EOF'
+qdisc mq 1: root
+qdisc pfifo_fast 0: parent 1:1 bands 3 priomap 1 2 2 2
+qdisc clsact ffff: parent ffff:fff1
+EOF
+PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_clsact" TC_CALL_LOG="$TMP/tc_calls_clsact" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
+[ ! -s "$TMP/tc_calls_clsact" ] && pass "stub tc: clsact + stock leaf untouched" || fail "stub tc: clsact triggered replace"
+
+# 9b) foreign shaper (cake) -> MUST emit 0 tc replace calls
+: > "$TMP/tc_calls_cake"
+cat > "$TMP/tc_out_cake" <<'EOF'
+qdisc cake 8001: root refcnt 2 bandwidth 100Mbit
+EOF
+PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_cake" TC_CALL_LOG="$TMP/tc_calls_cake" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
+[ ! -s "$TMP/tc_calls_cake" ] && pass "stub tc: foreign cake shaper untouched" || fail "stub tc: cake triggered replace"
+
+# 9c) mixed mq 1: (1:1 fq + 1:2 pfifo_fast, no clsact) -> MUST replace ONLY parent 1:2
+: > "$TMP/tc_calls_mixed"
+cat > "$TMP/tc_out_mixed" <<'EOF'
+qdisc mq 1: root
+qdisc fq 0: parent 1:1 limit 10000p
+qdisc pfifo_fast 0: parent 1:2 bands 3 priomap 1 2 2 2
+EOF
+PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_mixed" TC_CALL_LOG="$TMP/tc_calls_mixed" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
+[ "$(cat "$TMP/tc_calls_mixed")" = "qdisc replace dev wlan0 parent 1:2 fq" ] \
+  && pass "stub tc: mixed mq replaces ONLY stock leaf parent 1:2" || fail "stub tc: mixed mq got $(cat "$TMP/tc_calls_mixed")"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

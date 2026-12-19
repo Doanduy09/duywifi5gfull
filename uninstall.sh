@@ -27,15 +27,27 @@ if [ -f "$PIDFILE" ]; then
     fi
     rm -f "$PIDFILE" 2>/dev/null
 fi
-# Wait briefly for any in-flight service.sh lock holder (or stop it cleanly) before removing lock
-if [ -d "$LOCKDIR" ]; then
+# Acquire canonical mutex lock (stopping any active service.sh holder first) before restoring state
+u_tries=0
+while ! mkdir "$LOCKDIR" 2>/dev/null; do
     LHOLDER=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
-    if [ -n "$LHOLDER" ] && [ -r "/proc/$LHOLDER/cmdline" ] && grep -q "service.sh" "/proc/$LHOLDER/cmdline" 2>/dev/null; then
-        kill "$LHOLDER" 2>/dev/null
-        sleep 1
+    if [ -z "$LHOLDER" ] || [ ! -d "/proc/$LHOLDER" ]; then
+        rm -rf "$LOCKDIR" 2>/dev/null
+        continue
     fi
+    if [ -r "/proc/$LHOLDER/cmdline" ] && grep -q "service.sh" "/proc/$LHOLDER/cmdline" 2>/dev/null; then
+        kill "$LHOLDER" 2>/dev/null
+        [ "$u_tries" -ge 2 ] && kill -9 "$LHOLDER" 2>/dev/null
+    fi
+    u_tries=$((u_tries + 1))
+    [ "$u_tries" -ge 5 ] && break
+    sleep 1
+done
+if [ -d "$LOCKDIR" ] && [ ! -f "$LOCKDIR/pid" ]; then
+    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null
 fi
-rm -rf "$LOCKDIR" /dev/.duywifi5gfull_early_net 2>/dev/null
+trap 'if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKDIR" 2>/dev/null; fi' EXIT INT TERM
+rm -f /dev/.duywifi5gfull_early_net 2>/dev/null
 
 # 2. Restore kernel TCP sysctls & true vendor RPS directly (works even if service.sh is absent)
 read_kv() {

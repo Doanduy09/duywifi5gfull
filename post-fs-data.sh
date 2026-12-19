@@ -78,8 +78,8 @@ file_sha256() {
 }
 
 refresh_wcnss_ini() {
-    local src="$1" dst="$2" ignore_cac="$3" router_max="${4:-1}"
-    local cur_w target_w cur_p target_p cur_med tune_bus=1 cac_val=1 rmax_val=1 k
+    local src="$1" dst="$2" ignore_cac="${3:-0}" router_max="${4:-1}"
+    local cur_w target_w cur_p target_p cur_med tune_bus=1 cac_val=0 rmax_val=1 k
     cp -f "$src" "$dst" || return 1
     sed -i 's/\r$//' "$dst"
 
@@ -94,7 +94,7 @@ refresh_wcnss_ini() {
     cur_med=$(awk -F= '/^[[:blank:]]*gBusBandwidthMediumThreshold[[:blank:]]*=/{sub(/#.*/,"",$2); gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
     [ -n "$cur_med" ] && [ "$cur_med" -ge 1000 ] 2>/dev/null && tune_bus=0
 
-    [ "$ignore_cac" = "0" ] && cac_val=0
+    [ "$ignore_cac" = "1" ] && cac_val=1
     [ "$router_max" = "0" ] && rmax_val=0
 
     for k in \
@@ -205,8 +205,8 @@ fi
 if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.txt" ]; then
     INI_TARGET=$(head -n 1 "$MODDIR/files/ini_target.txt")
     if [ -n "$INI_TARGET" ] && [ -f "$INI_TARGET" ] && ! is_mounted "$INI_TARGET"; then
-        CFG_CAC=$(read_cfg IGNORE_CAC 1)
-        [ "$CFG_CAC" != "0" ] && CFG_CAC=1
+        CFG_CAC=$(read_cfg IGNORE_CAC 0)
+        [ "$CFG_CAC" = "1" ] || CFG_CAC=0
         CFG_RMAX=$(read_cfg ROUTER_MAX 1)
         [ "$CFG_RMAX" != "0" ] && CFG_RMAX=1
         WANT_FLAGS="${CFG_CAC}:${CFG_RMAX}"
