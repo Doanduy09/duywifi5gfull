@@ -110,14 +110,12 @@ if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
         if : > "$_keepf" 2>/dev/null; then
             _any_unres=0
             _keep_err=0
+            _unl=$(printf '\nx'); _unl=${_unl%x}
             # Pure in-memory parameter-expansion iteration: zero here-doc temp files (100% immune to broken/RO TMPDIR on mksh)
-            _rem="${_ledger_data}
-"
+            _rem="${_ledger_data}${_unl}"
             while [ -n "$_rem" ]; do
-                _line="${_rem%%
-*}"
-                _rem="${_rem#*
-}"
+                _line="${_rem%%"$_unl"*}"
+                _rem="${_rem#*"$_unl"}"
                 [ -z "$_line" ] && continue
                 case "$_line" in
                     *"|"*"|"*"|"*) ;;
@@ -135,13 +133,10 @@ if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
                         _has_mq=0
                         _root_k=""
                         _cur_pk=""
-                        _qrem="${_qout}
-"
+                        _qrem="${_qout}${_unl}"
                         while [ -n "$_qrem" ]; do
-                            _ql="${_qrem%%
-*}"
-                            _qrem="${_qrem#*
-}"
+                            _ql="${_qrem%%"$_unl"*}"
+                            _qrem="${_qrem#*"$_unl"}"
                             [ -z "$_ql" ] && continue
                             set -f; set -- $_ql; set +f
                             [ "$1" = "qdisc" ] || continue

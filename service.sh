@@ -218,7 +218,7 @@ drop_qdisc_ledger_prefix() {
 # - Strictly skips interfaces when 'clsact', 'ingress', 'noqueue' (ap_br_*), or any foreign shaper (cake/htb/tbf) is present.
 # - Write-ahead records exact pre-change slots in .orig_qdisc_ledger BEFORE calling tc qdisc replace.
 ensure_smart_qdisc_on_iface() {
-    local dev="$1" want_qd="${2:-fq}" qout _qrem ql qkw qkind qhandle qwhere qparent
+    local dev="$1" want_qd="${2:-fq}" qout _qrem _nl ql qkw qkind qhandle qwhere qparent
     local has_mq=0 root_kind="" had_prior=0
     case "$want_qd" in
         fq|fq_codel) ;;
@@ -228,14 +228,12 @@ ensure_smart_qdisc_on_iface() {
     [ -d "/sys/class/net/$dev" ] || return 0
     qout=$(tc qdisc show dev "$dev" 2>/dev/null)
     [ -z "$qout" ] && return 0
+    _nl=$(printf '\nx'); _nl=${_nl%x}
     # Pass 1: Zero-heredoc in-memory scan (immune to unusable TMPDIR) — skip if clsact/noqueue/foreign qdisc exists
-    _qrem="${qout}
-"
+    _qrem="${qout}${_nl}"
     while [ -n "$_qrem" ]; do
-        ql="${_qrem%%
-*}"
-        _qrem="${_qrem#*
-}"
+        ql="${_qrem%%"$_nl"*}"
+        _qrem="${_qrem#*"$_nl"}"
         [ -z "$ql" ] && continue
         set -f; set -- $ql; set +f
         qkw="$1"
@@ -249,13 +247,10 @@ ensure_smart_qdisc_on_iface() {
     done
     # Pass 2: Write-ahead ledger + per-leaf replacement on addressable mq leaves (or single-queue stock root)
     if [ "$has_mq" = "1" ]; then
-        _qrem="${qout}
-"
+        _qrem="${qout}${_nl}"
         while [ -n "$_qrem" ]; do
-            ql="${_qrem%%
-*}"
-            _qrem="${_qrem#*
-}"
+            ql="${_qrem%%"$_nl"*}"
+            _qrem="${_qrem#*"$_nl"}"
             [ -z "$ql" ] && continue
             set -f; set -- $ql; set +f
             qkw="$1"
@@ -292,21 +287,19 @@ ensure_smart_qdisc_on_iface() {
 }
 
 restore_qdisc_from_ledger() {
-    local l_dev l_mode l_parent l_old _rem _line _r qout _qrem ql _skip _has_mq _root_k _cur_pk _restored keepf _ledger_data
+    local l_dev l_mode l_parent l_old _nl _rem _line _r qout _qrem ql _skip _has_mq _root_k _cur_pk _restored keepf _ledger_data
     local _any_unresolved=0 _keep_err=0
     [ -f "$ORIG_QDISC_LEDGER" ] || return 0
     command -v tc >/dev/null 2>&1 || return 1
     _ledger_data=$(cat "$ORIG_QDISC_LEDGER" 2>/dev/null) || return 1
     keepf="${ORIG_QDISC_LEDGER}.keep"
     : > "$keepf" 2>/dev/null || return 1
+    _nl=$(printf '\nx'); _nl=${_nl%x}
     # Pure in-memory parameter-expansion iteration: zero here-doc temp files (100% immune to broken/RO TMPDIR on mksh)
-    _rem="${_ledger_data}
-"
+    _rem="${_ledger_data}${_nl}"
     while [ -n "$_rem" ]; do
-        _line="${_rem%%
-*}"
-        _rem="${_rem#*
-}"
+        _line="${_rem%%"$_nl"*}"
+        _rem="${_rem#*"$_nl"}"
         [ -z "$_line" ] && continue
         case "$_line" in
             *"|"*"|"*"|"*) ;;
@@ -324,13 +317,10 @@ restore_qdisc_from_ledger() {
                 _has_mq=0
                 _root_k=""
                 _cur_pk=""
-                _qrem="${qout}
-"
+                _qrem="${qout}${_nl}"
                 while [ -n "$_qrem" ]; do
-                    ql="${_qrem%%
-*}"
-                    _qrem="${_qrem#*
-}"
+                    ql="${_qrem%%"$_nl"*}"
+                    _qrem="${_qrem#*"$_nl"}"
                     [ -z "$ql" ] && continue
                     set -f; set -- $ql; set +f
                     [ "$1" = "qdisc" ] || continue
@@ -745,8 +735,8 @@ if [ "$1" = "--watch" ]; then
         for _st in /proc/[0-9]*/stat; do
             [ -r "$_st" ] || continue
             _s=$(cat "$_st" 2>/dev/null) || continue
-            _cp=${_s%% (*}
-            _rest=${_s#*) }
+            _cp=${_s%%" ("*}
+            _rest=${_s##*") "}
             set -f; set -- $_rest; set +f
             [ "$2" = "$_p" ] && [ "$_cp" != "$$" ] && kill -TERM "$_cp" 2>/dev/null
         done
@@ -1091,13 +1081,11 @@ else
         WIFI_META=$(dumpsys wifi 2>/dev/null | grep -E 'mDriverCountryCode:|mCurrentSoftApInfoMap \{' | head -n 6)
         drv_before=""
         ap_line=""
-        _wrem="${WIFI_META}
-"
+        _wnl=$(printf '\nx'); _wnl=${_wnl%x}
+        _wrem="${WIFI_META}${_wnl}"
         while [ -n "$_wrem" ]; do
-            _wl="${_wrem%%
-*}"
-            _wrem="${_wrem#*
-}"
+            _wl="${_wrem%%"$_wnl"*}"
+            _wrem="${_wrem#*"$_wnl"}"
             case "$_wl" in
                 *mDriverCountryCode:*) [ -z "$drv_before" ] && drv_before="$_wl" ;;
                 *"mCurrentSoftApInfoMap {"*) [ -z "$ap_line" ] && ap_line="$_wl" ;;

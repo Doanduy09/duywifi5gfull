@@ -119,7 +119,7 @@ grep -q 'cmd wifi start-scan' "$ROOT/service.sh" && pass "service screen-off Wi-
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
 
 # 9) Stubbed tc tests for ensure_smart_qdisc_on_iface (clsact skip, foreign shaper skip, mixed mq per-leaf)
-sed -n '/^record_qdisc_ledger()/,/^}/p; /^drop_qdisc_ledger_prefix()/,/^}/p; /^ensure_smart_qdisc_on_iface()/,/^}/p; /^restore_qdisc_from_ledger()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
+sed -n '/^record_qdisc_ledger()/,/^}$/p; /^drop_qdisc_ledger_prefix()/,/^}$/p; /^ensure_smart_qdisc_on_iface()/,/^}$/p; /^restore_qdisc_from_ledger()/,/^}$/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
 mkdir -p "$TMP/fakesys/wlan0" "$TMP/fakebin"
 sed "s|/sys/class/net/|$TMP/fakesys/|g" "$TMP/qdisc_fn.sh" > "$TMP/qdisc_fn_test.sh"
 cat > "$TMP/fakebin/tc" <<'EOF'
