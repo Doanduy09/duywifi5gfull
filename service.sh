@@ -6,12 +6,20 @@ case "$0" in
 esac
 LOG="$MODDIR/module.log"
 PIDFILE="/dev/.duywifi5gfull_netmon.pid"
-LOCKDIR="/dev/.duywifi5gfull.lock"
+LOCKFILE="/dev/.duywifi5gfull.flock"
 CC_MARKER="/dev/.duywifi5gfull_cc_forced"
 ORIG_FILE="$MODDIR/.orig_settings"
 ORIG_RPS_FILE="$MODDIR/.orig_rps"
+ORIG_QDISC_LEDGER="$MODDIR/.orig_qdisc_ledger"
 EARLY_NET_FILE="/dev/.duywifi5gfull_early_net"
 OVERLAY_PKG="com.doanduy.wifi.softap.overlay"
+
+# Bind non-watcher invocations to persistent kernel VFS flock FD 0 (close-on-exec safe on mksh/dash/bash; never unlinked)
+if [ "$1" != "--watch" ] && [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ] && command -v flock >/dev/null 2>&1; then
+    SH_BIN_BOOT=$(command -v sh 2>/dev/null)
+    [ -z "$SH_BIN_BOOT" ] && SH_BIN_BOOT="/system/bin/sh"
+    DUYWIFI_LOCK_FD0=1 exec "$SH_BIN_BOOT" "$0" "$@" <>"$LOCKFILE"
+fi
 
 read_cfg() {
     local key="$1" def="$2" val=""
@@ -179,13 +187,19 @@ read_orig_rps() {
     printf '%s\n' "$val"
 }
 
+record_qdisc_ledger() {
+    local prefix="$1" entry="$2"
+    [ -n "$ORIG_QDISC_LEDGER" ] || return 0
+    grep -qF "$prefix" "$ORIG_QDISC_LEDGER" 2>/dev/null || printf '%s\n' "$entry" >> "$ORIG_QDISC_LEDGER" 2>/dev/null
+}
+
 # Topology-aware Smart Qdisc helper (FQ for BBR/BBRv3, fq_codel for CUBIC when compiled in kernel):
 # - NEVER flattens or root-replaces multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet)!
 # - Strictly skips interfaces when 'clsact', 'ingress', 'noqueue' (ap_br_*), or any foreign shaper (cake/htb/tbf) is present.
-# - Replaces ONLY explicitly addressable per-leaf 'parent M:N' slots on 'mq' trees (implicit '0:' mq trees inherit early default_qdisc at boot without root recreation).
+# - Replaces ONLY explicitly addressable per-leaf 'parent M:N' slots on 'mq' trees and records exact pre-change slots in .orig_qdisc_ledger.
 ensure_smart_qdisc_on_iface() {
     local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind qhandle qwhere qparent
-    local has_mq=0
+    local has_mq=0 root_kind=""
     case "$want_qd" in
         fq|fq_codel) ;;
         *) return 0 ;;
@@ -203,7 +217,7 @@ ensure_smart_qdisc_on_iface() {
         [ "$qkw" = "qdisc" ] || continue
         case "$qkind" in
             mq) has_mq=1 ;;
-            pfifo_fast|fq|fq_codel) ;;
+            pfifo_fast|fq|fq_codel) [ "$4" = "root" ] && root_kind="$qkind" ;;
             *) return 0 ;;
         esac
     done <<EOF
@@ -223,87 +237,54 @@ EOF
             if [ "$qkind" = "pfifo_fast" ] || { [ "$want_qd" = "fq" ] && [ "$qkind" = "fq_codel" ]; }; then
                 case "$qparent" in
                     :*) ;;
-                    *) tc qdisc replace dev "$dev" parent "$qparent" "$want_qd" >/dev/null 2>&1 ;;
+                    *)
+                        if tc qdisc replace dev "$dev" parent "$qparent" "$want_qd" >/dev/null 2>&1; then
+                            record_qdisc_ledger "${dev}|parent|${qparent}|" "${dev}|parent|${qparent}|${qkind}"
+                        fi
+                        ;;
                 esac
             fi
         done <<EOF
 $qout
 EOF
     else
-        case "$qout" in
-            *"qdisc pfifo_fast "*)
-                tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1
-                ;;
-            *"qdisc fq_codel "*)
-                [ "$want_qd" = "fq" ] && tc qdisc replace dev "$dev" root fq >/dev/null 2>&1
-                ;;
-        esac
+        if [ "$root_kind" = "pfifo_fast" ] || { [ "$want_qd" = "fq" ] && [ "$root_kind" = "fq_codel" ]; }; then
+            if tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1; then
+                record_qdisc_ledger "${dev}|root||" "${dev}|root||${root_kind}"
+            fi
+        fi
     fi
 }
 
-restore_qdisc_on_iface() {
-    local dev="$1" orig_qd="$2" qout ql qkw qkind qhandle qwhere qparent has_mq=0
-    case "$orig_qd" in
-        pfifo_fast|fq_codel|fq) ;;
-        *) return 0 ;;
-    esac
+restore_qdisc_from_ledger() {
+    local l_dev l_mode l_parent l_old qout ql _skip
+    [ -f "$ORIG_QDISC_LEDGER" ] || return 0
     command -v tc >/dev/null 2>&1 || return 0
-    [ -d "/sys/class/net/$dev" ] || return 0
-    qout=$(tc qdisc show dev "$dev" 2>/dev/null)
-    [ -z "$qout" ] && return 0
-    while IFS= read -r ql; do
-        [ -z "$ql" ] && continue
-        set -- $ql
-        qkw="$1"
-        qkind="$2"
-        [ "$qkw" = "qdisc" ] || continue
-        case "$qkind" in
-            mq) has_mq=1 ;;
-            pfifo_fast|fq|fq_codel) ;;
-            *) return 0 ;;
-        esac
-    done <<EOF
-$qout
-EOF
-    if [ "$has_mq" = "1" ]; then
+    while IFS='|' read -r l_dev l_mode l_parent l_old; do
+        [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
+        [ -d "/sys/class/net/$l_dev" ] || continue
+        qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
+        [ -z "$qout" ] && continue
+        _skip=0
         while IFS= read -r ql; do
             [ -z "$ql" ] && continue
             set -- $ql
-            qkw="$1"
-            qkind="$2"
-            qhandle="$3"
-            qwhere="$4"
-            qparent="$5"
-            [ "$qkw" = "qdisc" ] && [ "$qwhere" = "parent" ] && [ -n "$qparent" ] || continue
-            if [ "$qkind" != "$orig_qd" ]; then
-                case "$qparent" in
-                    :*) ;;
-                    *) tc qdisc replace dev "$dev" parent "$qparent" "$orig_qd" >/dev/null 2>&1 ;;
-                esac
-            fi
+            [ "$1" = "qdisc" ] || continue
+            case "$2" in
+                mq|pfifo_fast|fq|fq_codel) ;;
+                *) _skip=1; break ;;
+            esac
         done <<EOF
 $qout
 EOF
-    else
-        case "$qout" in
-            *"qdisc $orig_qd "*) ;;
-            *"qdisc fq "*|*"qdisc fq_codel "*|*"qdisc pfifo_fast "*)
-                tc qdisc replace dev "$dev" root "$orig_qd" >/dev/null 2>&1
-                ;;
-        esac
-    fi
-}
-
-restore_qdisc_on_ifaces() {
-    local orig_qd="$1" dev
-    [ -n "$orig_qd" ] || return 0
-    command -v tc >/dev/null 2>&1 || return 0
-    for dev in /sys/class/net/rmnet* /sys/class/net/v4-rmnet* /sys/class/net/ccmni* /sys/class/net/v4-ccmni* \
-               /sys/class/net/wlan* /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/rndis* \
-               /sys/class/net/ncm*; do
-        [ -d "$dev" ] || continue
-        restore_qdisc_on_iface "${dev#/sys/class/net/}" "$orig_qd"
-    done
+        [ "$_skip" = "1" ] && continue
+        if [ "$l_mode" = "root" ]; then
+            tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1
+        elif [ "$l_mode" = "parent" ] && [ -n "$l_parent" ]; then
+            tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1
+        fi
+    done < "$ORIG_QDISC_LEDGER"
+    rm -f "$ORIG_QDISC_LEDGER" 2>/dev/null
 }
 
 ensure_fq_on_iface() {
@@ -567,9 +548,8 @@ restore_net_tuning() {
             v=$(read_orig "${pair%%:*}")
             [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
         done
-        v=$(read_orig ORIG_QDISC)
-        [ -n "$v" ] && restore_qdisc_on_ifaces "$v"
     fi
+    restore_qdisc_from_ledger
     if [ "$1" = "with_rps" ] || [ "$RPS_TUNE" = "0" ]; then
         v=$(read_orig ORIG_RFS_GLOBAL)
         [ -w /proc/sys/net/core/rps_sock_flow_entries ] && echo "${v:-0}" > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null
@@ -620,21 +600,12 @@ stop_watcher() {
     rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 }
 
-# Single-syscall atomic symlink mutex: symlink("$$", "$LOCKDIR") publishes owner PID atomically at lock creation
+# Kernel VFS advisory flock on FD 0 (LOCKFILE is never unlinked, eliminating all user-space stale-delete races)
 acquire_lock() {
-    local tries=0 holder
-    while ! ln -s "$$" "$LOCKDIR" 2>/dev/null; do
-        if [ -L "$LOCKDIR" ]; then
-            holder=$(readlink "$LOCKDIR" 2>/dev/null | tr -dc '0-9')
-        elif [ -d "$LOCKDIR" ]; then
-            holder=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
-        else
-            holder=""
-        fi
-        if [ -z "$holder" ] || [ ! -d "/proc/$holder" ]; then
-            rm -rf "$LOCKDIR" 2>/dev/null
-            continue
-        fi
+    local tries=0
+    rm -rf /dev/.duywifi5gfull.lock 2>/dev/null
+    command -v flock >/dev/null 2>&1 || return 1
+    while ! flock -x -n 0 2>/dev/null; do
         tries=$((tries + 1))
         if [ "$tries" -ge 20 ]; then
             return 1
@@ -645,9 +616,7 @@ acquire_lock() {
 }
 
 release_lock() {
-    if [ -L "$LOCKDIR" ] && [ "$(readlink "$LOCKDIR" 2>/dev/null)" = "$$" ]; then
-        rm -f "$LOCKDIR" 2>/dev/null
-    fi
+    flock -u 0 2>/dev/null
 }
 
 if [ "$1" = "--restore-net" ]; then

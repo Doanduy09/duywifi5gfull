@@ -5,11 +5,18 @@ case "$0" in
     *) MODDIR="." ;;
 esac
 PIDFILE="/dev/.duywifi5gfull_netmon.pid"
-LOCKDIR="/dev/.duywifi5gfull.lock"
+LOCKFILE="/dev/.duywifi5gfull.flock"
 ORIG_FILE="$MODDIR/.orig_settings"
 ORIG_RPS_FILE="$MODDIR/.orig_rps"
+ORIG_QDISC_LEDGER="$MODDIR/.orig_qdisc_ledger"
 DEFER_ORIG="/dev/.duywifi5gfull_uninst_orig"
 OVERLAY_PKG="com.doanduy.wifi.softap.overlay"
+
+if [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ] && command -v flock >/dev/null 2>&1; then
+    SH_BIN_U=$(command -v sh 2>/dev/null)
+    [ -z "$SH_BIN_U" ] && SH_BIN_U="/system/bin/sh"
+    DUYWIFI_LOCK_FD0=1 exec "$SH_BIN_U" "$0" "$@" <>"$LOCKFILE"
+fi
 
 # 1. Stop watcher process group completely (zero PPID=1 orphan processes)
 if [ -f "$PIDFILE" ]; then
@@ -27,31 +34,20 @@ if [ -f "$PIDFILE" ]; then
     fi
     rm -f "$PIDFILE" 2>/dev/null
 fi
-# Acquire canonical atomic symlink mutex lock (stopping any active service.sh/action.sh holder first); never proceed unlocked
+# Acquire canonical kernel VFS flock on FD 0 (LOCKFILE is never unlinked); never proceed unlocked
+rm -rf /dev/.duywifi5gfull.lock 2>/dev/null
+command -v flock >/dev/null 2>&1 || exit 1
 u_tries=0
-while ! ln -s "$$" "$LOCKDIR" 2>/dev/null; do
-    if [ -L "$LOCKDIR" ]; then
-        LHOLDER=$(readlink "$LOCKDIR" 2>/dev/null | tr -dc '0-9')
-    elif [ -d "$LOCKDIR" ]; then
-        LHOLDER=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
-    else
-        LHOLDER=""
-    fi
-    if [ -z "$LHOLDER" ] || [ ! -d "/proc/$LHOLDER" ]; then
-        rm -rf "$LOCKDIR" 2>/dev/null
-        continue
-    fi
-    if [ -r "/proc/$LHOLDER/cmdline" ] && grep -qE "service\.sh|action\.sh" "/proc/$LHOLDER/cmdline" 2>/dev/null; then
-        kill "$LHOLDER" 2>/dev/null
-        [ "$u_tries" -ge 2 ] && kill -9 "$LHOLDER" 2>/dev/null
-    fi
+while ! flock -x -n 0 2>/dev/null; do
+    pkill -f "duywifi5gfull/service\.sh" 2>/dev/null
+    [ "$u_tries" -ge 2 ] && pkill -9 -f "duywifi5gfull/service\.sh" 2>/dev/null
     u_tries=$((u_tries + 1))
     if [ "$u_tries" -ge 15 ]; then
         exit 1
     fi
     sleep 1
 done
-trap 'if [ -L "$LOCKDIR" ] && [ "$(readlink "$LOCKDIR" 2>/dev/null)" = "$$" ]; then rm -f "$LOCKDIR" 2>/dev/null; fi' EXIT INT TERM
+trap 'flock -u 0 2>/dev/null' EXIT INT TERM
 rm -f /dev/.duywifi5gfull_early_net 2>/dev/null
 
 # 2. Restore kernel TCP sysctls & true vendor RPS directly (works even if service.sh is absent)
@@ -84,53 +80,33 @@ if [ -f "$ORIG_FILE" ]; then
         v=$(read_kv "$ORIG_FILE" "${pair%%:*}")
         [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
     done
-    orig_qd=$(read_kv "$ORIG_FILE" "ORIG_QDISC")
-    if [ -n "$orig_qd" ] && command -v tc >/dev/null 2>&1; then
-        for _qdev in /sys/class/net/rmnet* /sys/class/net/v4-rmnet* /sys/class/net/ccmni* /sys/class/net/v4-ccmni* \
-                     /sys/class/net/wlan* /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/rndis* /sys/class/net/ncm*; do
-            [ -d "$_qdev" ] || continue
-            _ifn=${_qdev#/sys/class/net/}
-            _qout=$(tc qdisc show dev "$_ifn" 2>/dev/null)
-            [ -z "$_qout" ] && continue
-            _has_mq=0
-            _skip_if=0
-            while IFS= read -r _ql; do
-                [ -z "$_ql" ] && continue
-                set -- $_ql
-                [ "$1" = "qdisc" ] || continue
-                case "$2" in
-                    mq) _has_mq=1 ;;
-                    pfifo_fast|fq|fq_codel) ;;
-                    *) _skip_if=1; break ;;
-                esac
-            done <<EOF
+fi
+if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
+    while IFS='|' read -r _ldev _lmode _lparent _lold; do
+        [ -n "$_ldev" ] && [ -n "$_lold" ] || continue
+        [ -d "/sys/class/net/$_ldev" ] || continue
+        _qout=$(tc qdisc show dev "$_ldev" 2>/dev/null)
+        [ -z "$_qout" ] && continue
+        _skip_if=0
+        while IFS= read -r _ql; do
+            [ -z "$_ql" ] && continue
+            set -- $_ql
+            [ "$1" = "qdisc" ] || continue
+            case "$2" in
+                mq|pfifo_fast|fq|fq_codel) ;;
+                *) _skip_if=1; break ;;
+            esac
+        done <<EOF
 $_qout
 EOF
-            [ "$_skip_if" = "1" ] && continue
-            if [ "$_has_mq" = "1" ]; then
-                while IFS= read -r _ql; do
-                    [ -z "$_ql" ] && continue
-                    set -- $_ql
-                    [ "$1" = "qdisc" ] && [ "$4" = "parent" ] && [ -n "$5" ] || continue
-                    if [ "$2" != "$orig_qd" ]; then
-                        case "$5" in
-                            :*) ;;
-                            *) tc qdisc replace dev "$_ifn" parent "$5" "$orig_qd" >/dev/null 2>&1 ;;
-                        esac
-                    fi
-                done <<EOF
-$_qout
-EOF
-            else
-                case "$_qout" in
-                    *"qdisc $orig_qd "*) ;;
-                    *"qdisc fq "*|*"qdisc fq_codel "*|*"qdisc pfifo_fast "*)
-                        tc qdisc replace dev "$_ifn" root "$orig_qd" >/dev/null 2>&1
-                        ;;
-                esac
-            fi
-        done
-    fi
+        [ "$_skip_if" = "1" ] && continue
+        if [ "$_lmode" = "root" ]; then
+            tc qdisc replace dev "$_ldev" root "$_lold" >/dev/null 2>&1
+        elif [ "$_lmode" = "parent" ] && [ -n "$_lparent" ]; then
+            tc qdisc replace dev "$_ldev" parent "$_lparent" "$_lold" >/dev/null 2>&1
+        fi
+    done < "$ORIG_QDISC_LEDGER"
+    rm -f "$ORIG_QDISC_LEDGER" 2>/dev/null
 fi
 
 for rps in \

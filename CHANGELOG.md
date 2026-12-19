@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.6 (Final Council Sign-Off: Kernel VFS `flock` Mutex & Ledger-Exact Per-Slot Qdisc Rollback)
+- **Concurrency (Kernel VFS `flock(2)` on Persistent FD 0)**: Replaced user-space symlink/directory locks with kernel advisory `flock -x -n 0` on `/dev/.duywifi5gfull.flock` (never unlinked by contenders), eliminating multi-contender stale-delete races across `service.sh` (`boot`, `--apply`, `--restore-net`) and `uninstall.sh`, with automatic kernel release on process exit or crash.
+- **Ledger-Exact Qdisc Rollback (`.orig_qdisc_ledger`)**: `ensure_smart_qdisc_on_iface` records exact modified `(dev, root/parent, handle, prev_kind)` tuples in `.orig_qdisc_ledger`, and `restore_qdisc_from_ledger` in `service.sh` and `uninstall.sh` restores **only** the roots/leaves actually modified by the module (never overwriting pre-existing `fq` leaves or untouched interfaces).
+
 ## v1.7.5 (Round-4 Final Council Sign-Off: Single-Syscall Atomic Symlink Lock, Lock-Guarded `--restore-net`/Uninstall & Non-Destructive Live Qdisc Rollback)
 - **Concurrency (Single-Syscall Atomic Symlink Mutex `ln -s "$$" "$LOCKDIR"`)**: Replaced 2-step `mkdir` + `pid`-file locking across `service.sh` and `uninstall.sh` with atomic `symlink("$$", "$LOCKDIR")` creation so owner PID publication has zero race window; `service.sh --restore-net` now acquires `$LOCKDIR` and stops the watcher before restoring; `uninstall.sh` never breaks out to run unlocked if a live foreign holder owns `$LOCKDIR`.
 - **Traffic Control Preservation & Live Qdisc Rollback**: `ensure_smart_qdisc_on_iface` never root-replaces implicit `0:` `mq` trees (replaces only explicitly addressable `parent M:N` leaves or single-queue stock roots when no `clsact`/foreign shaper is attached), and `restore_net_tuning` / `uninstall.sh` now actively restore live modified qdisc trees back to `ORIG_QDISC`.

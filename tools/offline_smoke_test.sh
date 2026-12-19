@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.5" ] && [ "$VCODE" = "175" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.6" ] && [ "$VCODE" = "176" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -119,7 +119,7 @@ grep -q 'cmd wifi start-scan' "$ROOT/service.sh" && pass "service screen-off Wi-
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
 
 # 9) Stubbed tc tests for ensure_smart_qdisc_on_iface (clsact skip, foreign shaper skip, mixed mq per-leaf)
-sed -n '/^ensure_smart_qdisc_on_iface()/,/^}/p; /^restore_qdisc_on_iface()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
+sed -n '/^record_qdisc_ledger()/,/^}/p; /^ensure_smart_qdisc_on_iface()/,/^}/p; /^restore_qdisc_from_ledger()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
 mkdir -p "$TMP/fakesys/wlan0" "$TMP/fakebin"
 sed "s|/sys/class/net/|$TMP/fakesys/|g" "$TMP/qdisc_fn.sh" > "$TMP/qdisc_fn_test.sh"
 cat > "$TMP/fakebin/tc" <<'EOF'
@@ -153,17 +153,20 @@ PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_cake" TC_CALL_LOG="$TMP/tc_ca
   sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
 [ ! -s "$TMP/tc_calls_cake" ] && pass "stub tc: foreign cake shaper untouched" || fail "stub tc: cake triggered replace"
 
-# 9c) mixed mq 1: (1:1 fq + 1:2 pfifo_fast, no clsact) -> MUST replace ONLY parent 1:2
+# 9c) mixed mq 1: (1:1 pre-existing fq + 1:2 pfifo_fast, no clsact) -> replace ONLY 1:2 AND ledger-restore ONLY 1:2!
 : > "$TMP/tc_calls_mixed"
+: > "$TMP/qdisc.ledger"
 cat > "$TMP/tc_out_mixed" <<'EOF'
 qdisc mq 1: root
 qdisc fq 0: parent 1:1 limit 10000p
 qdisc pfifo_fast 0: parent 1:2 bands 3 priomap 1 2 2 2
 EOF
-PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_mixed" TC_CALL_LOG="$TMP/tc_calls_mixed" \
+ORIG_QDISC_LEDGER="$TMP/qdisc.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_mixed" TC_CALL_LOG="$TMP/tc_calls_mixed" \
   sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
 [ "$(cat "$TMP/tc_calls_mixed")" = "qdisc replace dev wlan0 parent 1:2 fq" ] \
   && pass "stub tc: mixed mq replaces ONLY stock leaf parent 1:2" || fail "stub tc: mixed mq got $(cat "$TMP/tc_calls_mixed")"
+[ "$(cat "$TMP/qdisc.ledger")" = "wlan0|parent|1:2|pfifo_fast" ] \
+  && pass "qdisc ledger records ONLY modified leaf 1:2" || fail "qdisc ledger $(cat "$TMP/qdisc.ledger")"
 
 # 9d) implicit mq 0: (parent :1 pfifo_fast) -> MUST NOT root-replace mq
 : > "$TMP/tc_calls_imp"
@@ -171,30 +174,48 @@ cat > "$TMP/tc_out_imp" <<'EOF'
 qdisc mq 0: root
 qdisc pfifo_fast 0: parent :1 bands 3 priomap 1 2 2 2
 EOF
-PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_imp" TC_CALL_LOG="$TMP/tc_calls_imp" \
+ORIG_QDISC_LEDGER="$TMP/qdisc_imp.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_imp" TC_CALL_LOG="$TMP/tc_calls_imp" \
   sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
 [ ! -s "$TMP/tc_calls_imp" ] && pass "stub tc: implicit mq 0: never root-replaced" || fail "stub tc: implicit mq triggered $(cat "$TMP/tc_calls_imp")"
 
-# 9e) restore_qdisc_on_iface restores live single-queue fq -> pfifo_fast and explicit mq 1:1 fq -> pfifo_fast
+# 9e) restore_qdisc_from_ledger restores ONLY ledgered 1:2 -> pfifo_fast and NEVER touches pre-existing 1:1 fq!
 : > "$TMP/tc_calls_rest"
-cat > "$TMP/tc_out_rest" <<'EOF'
-qdisc fq 8002: root refcnt 2 limit 10000p
+cat > "$TMP/tc_out_after" <<'EOF'
+qdisc mq 1: root
+qdisc fq 0: parent 1:1 limit 10000p
+qdisc fq 0: parent 1:2 limit 10000p
 EOF
-PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_rest" TC_CALL_LOG="$TMP/tc_calls_rest" \
-  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_on_iface wlan0 pfifo_fast"
-[ "$(cat "$TMP/tc_calls_rest")" = "qdisc replace dev wlan0 root pfifo_fast" ] \
-  && pass "stub tc: restore_qdisc_on_iface restores live root qdisc" || fail "stub tc: restore root got $(cat "$TMP/tc_calls_rest")"
+ORIG_QDISC_LEDGER="$TMP/qdisc.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_rest" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger"
+[ "$(cat "$TMP/tc_calls_rest")" = "qdisc replace dev wlan0 parent 1:2 pfifo_fast" ] && [ ! -f "$TMP/qdisc.ledger" ] \
+  && pass "stub tc: ledger rollback restores ONLY 1:2 and preserves pre-existing 1:1 fq" || fail "stub tc: ledger restore got $(cat "$TMP/tc_calls_rest")"
 
-# 10) Atomic symlink lock contention & stale-PID cleanup test
-sed -n '/^acquire_lock()/,/^}/p; /^release_lock()/,/^}/p' "$ROOT/service.sh" > "$TMP/lock_fn.sh"
-sh -c "
-  LOCKDIR='$TMP/test.lock'
-  . '$TMP/lock_fn.sh'
-  ln -s 99999999 \"\$LOCKDIR\"
-  acquire_lock || exit 1
-  [ \"\$(readlink \"\$LOCKDIR\")\" = \"\$\$ \" ] || [ \"\$(readlink \"\$LOCKDIR\")\" = \"\$\$\" ] || exit 2
-  release_lock
-  [ ! -L \"\$LOCKDIR\" ] || exit 3
-" && pass "atomic symlink lock cleans dead PID and releases cleanly" || fail "atomic symlink lock"
+# 10) Multi-contender parallel kernel flock test (1 holder + 2 concurrent contenders -> exactly 1 owner!)
+cat > "$TMP/flock_worker.sh" <<'EOF'
+#!/bin/sh
+LF="$1"
+OUT="$2"
+if [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ]; then
+  DUYWIFI_LOCK_FD0=1 exec /bin/sh "$0" "$@" <>"$LF"
+fi
+flock -x -n 0 || exit 9
+echo "OWNER_$$" >> "$OUT"
+sleep 2
+exit 0
+EOF
+chmod +x "$TMP/flock_worker.sh"
+: > "$TMP/flock_owners"
+"$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" &
+P_H=$!
+sleep 0.3
+"$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" &
+P_C1=$!
+"$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" &
+P_C2=$!
+RC_C1=0; wait "$P_C1" || RC_C1=$?
+RC_C2=0; wait "$P_C2" || RC_C2=$?
+wait "$P_H"
+[ "$(wc -l < "$TMP/flock_owners")" -eq 1 ] && [ "$RC_C1" -eq 9 ] && [ "$RC_C2" -eq 9 ] \
+  && pass "multi-contender kernel flock admits strictly 1 owner (C1=$RC_C1 C2=$RC_C2)" || fail "multi-contender flock"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }
