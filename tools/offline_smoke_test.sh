@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.14" ] && [ "$VCODE" = "184" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.15" ] && [ "$VCODE" = "185" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -377,5 +377,30 @@ esac
 [ -n "$IP_PID3" ] && [ "$T_TOK_OK" = "1" ] && ! kill -0 "$IP_PID3" 2>/dev/null \
   && pass "multi-line token append (zero events, zero signals) kills watcher + silent ip-monitor PID $IP_PID3 in $T_DESC" \
   || fail "multi-line token append left silent ip-monitor alive or waited $T_DESC"
+
+# 10f) Embedded NUL-byte token mutation ("TOK_NUL\0\n", zero events, zero signals) tears down watcher + silent 8s ip-monitor in <=1800ms!
+rm -f "$TMP/ip_silent.pid"
+printf 'TOK_NUL\n' > "$TMP/w_gen"
+PATH="$TMP/fakebin_ip:$PATH" /bin/sh "$TMP/svc_watch_test.sh" --watch 06 1e 8000000 0 TOK_NUL </dev/null >/dev/null 2>&1 &
+P_WNUL=$!
+for _wi in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  [ -s "$TMP/ip_silent.pid" ] && break
+  sleep 0.1
+done
+T_NMS0=$(date +%s%3N 2>/dev/null || echo "")
+T_N0=$(date +%s)
+printf 'TOK_NUL\000\n' > "$TMP/w_gen"
+wait "$P_WNUL" || true
+T_NMS1=$(date +%s%3N 2>/dev/null || echo "")
+T_N1=$(date +%s)
+sleep 0.1
+IP_PID4=$(cat "$TMP/ip_silent.pid" 2>/dev/null || echo "")
+case "$T_NMS0$T_NMS1" in
+  *[!0-9]*|"") T_NUL_OK=$([ $((T_N1 - T_N0)) -le 2 ] && echo 1 || echo 0); T_NDESC="$((T_N1 - T_N0))s" ;;
+  *) T_NELAP_MS=$((T_NMS1 - T_NMS0)); T_NUL_OK=$([ "$T_NELAP_MS" -le 1800 ] && echo 1 || echo 0); T_NDESC="${T_NELAP_MS}ms" ;;
+esac
+[ -n "$IP_PID4" ] && [ "$T_NUL_OK" = "1" ] && ! kill -0 "$IP_PID4" 2>/dev/null \
+  && pass "embedded NUL-byte token mutation (zero events, zero signals) kills watcher + silent ip-monitor PID $IP_PID4 in $T_NDESC" \
+  || fail "embedded NUL-byte token mutation left silent ip-monitor alive or waited $T_NDESC"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

@@ -762,12 +762,9 @@ if [ "$1" = "--watch" ]; then
     MEM_KB="$4"
     WATCH_DELAY="${5:-20}"
     WATCH_TOKEN="$6"
-    _WT_NL=$(printf '\nx'); _WT_NL=${_WT_NL%x}
     watch_still_valid() {
-        local _gt=""
         [ -n "$WATCH_TOKEN" ] && [ -r "$WATCH_GEN_FILE" ] || return 1
-        _gt=$(cat "$WATCH_GEN_FILE" 2>/dev/null && printf x) || return 1
-        [ "$_gt" = "${WATCH_TOKEN}${_WT_NL}x" ] || [ "$_gt" = "${WATCH_TOKEN}x" ]
+        printf '%s\n' "$WATCH_TOKEN" | cmp -s - "$WATCH_GEN_FILE" 2>/dev/null
     }
     acquire_watch_flock() {
         local wt=0

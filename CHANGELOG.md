@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.7.15 (Raw Binary Byte-Exact `cmp -s` `WATCH_GEN_FILE` Validation Rejecting Embedded NUL Bytes)
+- **Binary Byte-Exact Token Check (`B1`)**: `watch_still_valid` uses `printf '%s\n' "$WATCH_TOKEN" | cmp -s - "$WATCH_GEN_FILE"` (raw C byte-for-byte comparison, zero command-substitution NUL-byte stripping), rejecting embedded NUL bytes (`TOK\x00\n`), multi-line appends, blank lines, and truncated writes.
+
 ## v1.7.14 (Exact Whole-File Byte-Sentinel `WATCH_GEN_FILE` Validation)
 - **Whole-File Token Validation (`B1`)**: `watch_still_valid` reads the entire `$WATCH_GEN_FILE` with a trailing `printf x` sentinel (`_gt=$(cat "$WATCH_GEN_FILE" 2>/dev/null && printf x)`) and requires exact whole-file equality (`${WATCH_TOKEN}\n` or `${WATCH_TOKEN}`), rejecting multi-line appends (`TOK\nREPLACED\n`) or trailing blank lines during the 1s poll (`<= 2s` teardown bound).
 
