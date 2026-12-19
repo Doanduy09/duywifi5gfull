@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.2" ] && [ "$VCODE" = "172" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.3" ] && [ "$VCODE" = "173" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=US$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=US" || fail "WIFI_COUNTRY"
@@ -113,7 +113,7 @@ grep -q 'ensure_smart_qdisc_on_iface' "$ROOT/service.sh" && pass "service multi-
 grep -q 'ORIG_CONNTRACK' "$ROOT/service.sh" && pass "service ORIG_CONNTRACK snapshot/restore" || fail "ORIG_CONNTRACK"
 grep -q 'wcnss_ini_ctx_skip' "$ROOT/post-fs-data.sh" && pass "post-fs-data SELinux apply_ctx mount gate" || fail "apply_ctx gate"
 grep -q 'ini.stock_sha256' "$ROOT/post-fs-data.sh" && pass "post-fs-data OTA INI refresh" || fail "OTA INI refresh"
-grep -q 'vendor_wcnss_service' "$ROOT/sepolicy.rule" && pass "sepolicy vendor_wcnss_service rule" || fail "sepolicy wcnss"
+! grep -q 'vendor_wcnss_service' "$ROOT/sepolicy.rule" && pass "sepolicy least-privilege (no broad vendor_wcnss_service adb_data_file)" || fail "sepolicy overbroad"
 ! grep -q 'printf.*WIFI_DUMP' "$ROOT/service.sh" && pass "service dumpsys wifi immune to mksh 128KB MAX_ARG_STRLEN" || fail "WIFI_DUMP ARG_MAX hazard"
 grep -q 'cmd wifi start-scan' "$ROOT/service.sh" && pass "service screen-off Wi-Fi auto-reconnect scan trigger" || fail "start-scan trigger"
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"

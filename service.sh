@@ -183,7 +183,7 @@ read_orig_rps() {
 # - NEVER flattens multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet) into single-queue!
 # - Preserves 'noqueue' bridges (ap_br_*), Android eBPF 'clsact ffff:', VPN 'tun*', and custom shapers (cake/htb/tbf).
 ensure_smart_qdisc_on_iface() {
-    local dev="$1" want_qd="${2:-fq}" qout
+    local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind
     case "$want_qd" in
         fq|fq_codel) ;;
         *) return 0 ;;
@@ -191,19 +191,30 @@ ensure_smart_qdisc_on_iface() {
     command -v tc >/dev/null 2>&1 || return 0
     [ -d "/sys/class/net/$dev" ] || return 0
     qout=$(tc qdisc show dev "$dev" 2>/dev/null)
+    [ -z "$qout" ] && return 0
+    # Strict ownership guard: if ANY qdisc on this iface is a custom/foreign shaper, leave iface 100% untouched!
+    while IFS= read -r ql; do
+        [ -z "$ql" ] && continue
+        set -- $ql
+        qkw="$1"
+        qkind="$2"
+        [ "$qkw" = "qdisc" ] || continue
+        case "$qkind" in
+            mq|pfifo_fast|fq|fq_codel|clsact|ingress) ;;
+            noqueue) return 0 ;;
+            *) return 0 ;;
+        esac
+    done <<EOF
+$qout
+EOF
     case "$qout" in
-        *"qdisc noqueue "*|*"qdisc cake "*|*"qdisc htb "*|*"qdisc tbf "*|*"qdisc hfsc "*)
-            return 0
-            ;;
         *"qdisc mq "*)
             if [ "$want_qd" = "fq" ]; then
                 case "$qout" in
-                    *"qdisc fq "*) return 0 ;;
                     *"qdisc pfifo_fast "*|*"qdisc fq_codel "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
                 esac
             else
                 case "$qout" in
-                    *"qdisc fq_codel "*|*"qdisc fq "*) return 0 ;;
                     *"qdisc pfifo_fast "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
                 esac
             fi
@@ -533,13 +544,16 @@ acquire_lock() {
     local tries=0 holder
     while ! mkdir "$LOCKDIR" 2>/dev/null; do
         holder=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
-        if [ -n "$holder" ] && [ ! -d "/proc/$holder" ]; then
+        if [ -z "$holder" ] || [ ! -d "/proc/$holder" ]; then
             rm -rf "$LOCKDIR" 2>/dev/null
             continue
         fi
         tries=$((tries + 1))
         if [ "$tries" -ge 20 ]; then
-            # Stale lock fallback after 20s
+            # Never steal a lock from a still-running live PID
+            if [ -d "/proc/$holder" ]; then
+                return 1
+            fi
             rm -rf "$LOCKDIR" 2>/dev/null
             mkdir "$LOCKDIR" 2>/dev/null || return 1
             break
@@ -831,13 +845,17 @@ else
 $WIFI_META
 EOF
 )
-        ap_active=$(grep -m1 'mCurrentSoftApInfoMap {' <<EOF
+        ap_line=$(grep -m1 'mCurrentSoftApInfoMap {' <<EOF
 $WIFI_META
 EOF
 )
-        case "$ap_active" in
-            *"mCurrentSoftApInfoMap "*) ap_active=${ap_active#*mCurrentSoftApInfoMap } ;;
-            *) ap_active="" ;;
+        ap_known_idle=0
+        case "$ap_line" in
+            *"mCurrentSoftApInfoMap {}"*)
+                if ! is_tether_active; then
+                    ap_known_idle=1
+                fi
+                ;;
         esac
         in_call=0
         if dumpsys telephony.registry 2>/dev/null | grep -qE 'mCallState=[12]'; then
@@ -851,7 +869,7 @@ EOF
                 touch "$CC_MARKER" 2>/dev/null
                 ;;
             *)
-                if [ "$wifi_on" = "1" ] && [ "$in_call" = "0" ] && { [ -z "$ap_active" ] || [ "$ap_active" = "{}" ]; }; then
+                if [ "$wifi_on" = "1" ] && [ "$in_call" = "0" ] && [ "$ap_known_idle" = "1" ]; then
                     cmd wifi set-wifi-enabled disabled >/dev/null 2>&1
                     sleep 3
                     cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1

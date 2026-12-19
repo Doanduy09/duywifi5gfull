@@ -43,9 +43,12 @@ get_selinux_ctx() {
 }
 
 apply_ctx() {
-    local target="$1" src="$2" fallback="$3" ctx
+    local target="$1" src="$2" ctx
     ctx=$(get_selinux_ctx "$target")
-    [ -z "$ctx" ] && ctx="$fallback"
+    if [ -z "$ctx" ]; then
+        echo "ctx_discover_fail target=$target src=$src" >> "$MODDIR/mount_skip.log" 2>/dev/null
+        return 1
+    fi
     if ! chcon "$ctx" "$src" 2>/dev/null; then
         echo "chcon_fail ctx=$ctx src=$src" >> "$MODDIR/mount_skip.log" 2>/dev/null
         return 1
@@ -217,18 +220,24 @@ if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.t
         if [ "$WANT_FLAGS" != "$OLD_FLAGS" ]; then
             NEED_INI_REFRESH=1
         fi
+        INI_READY=1
         if [ "$NEED_INI_REFRESH" = "1" ]; then
             if refresh_wcnss_ini "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" "$CFG_CAC" "$CFG_RMAX"; then
                 [ -n "$LIVE_INI_SHA" ] && printf '%s\n' "$LIVE_INI_SHA" > "$MODDIR/files/ini.stock_sha256"
                 printf '%s\n' "$WANT_FLAGS" > "$MODDIR/files/ini.flags"
                 printf '%s\n' "$CFG_CAC" > "$MODDIR/files/ini.ignore_cac"
+            else
+                INI_READY=0
+                echo "wcnss_ini_refresh_skip target=$INI_TARGET" >> "$MODDIR/mount_skip.log" 2>/dev/null
             fi
         fi
-        chmod 0644 "$MODDIR/files/WCNSS_qcom_cfg.ini"
-        if apply_ctx "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" "u:object_r:vendor_configs_file:s0"; then
-            mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
-        else
-            echo "wcnss_ini_ctx_skip target=$INI_TARGET" >> "$MODDIR/mount_skip.log" 2>/dev/null
+        if [ "$INI_READY" = "1" ]; then
+            chmod 0644 "$MODDIR/files/WCNSS_qcom_cfg.ini"
+            if apply_ctx "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini"; then
+                mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
+            else
+                echo "wcnss_ini_ctx_skip target=$INI_TARGET" >> "$MODDIR/mount_skip.log" 2>/dev/null
+            fi
         fi
     fi
 fi
@@ -262,7 +271,7 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/h
         if [ "$HOSTAPD_OK" = "1" ]; then
             chown 0:2000 "$MODDIR/files/hostapd"
             chmod 0755 "$MODDIR/files/hostapd"
-            if apply_ctx /vendor/bin/hw/hostapd "$MODDIR/files/hostapd" "u:object_r:hal_wifi_hostapd_default_exec:s0"; then
+            if apply_ctx /vendor/bin/hw/hostapd "$MODDIR/files/hostapd"; then
                 mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
             else
                 echo "hostapd_ctx_skip" >> "$MODDIR/mount_skip.log" 2>/dev/null
@@ -282,7 +291,7 @@ if [ -f "$MODDIR/files/SoftapOverlay.apk" ] && [ -f "$MODDIR/files/overlay_targe
     OVL_TARGET=$(head -n 1 "$MODDIR/files/overlay_target.txt")
     if [ -n "$OVL_TARGET" ] && [ -f "$OVL_TARGET" ] && ! is_mounted "$OVL_TARGET"; then
         chmod 0644 "$MODDIR/files/SoftapOverlay.apk"
-        if apply_ctx "$OVL_TARGET" "$MODDIR/files/SoftapOverlay.apk" "u:object_r:system_file:s0"; then
+        if apply_ctx "$OVL_TARGET" "$MODDIR/files/SoftapOverlay.apk"; then
             if mount -o bind "$MODDIR/files/SoftapOverlay.apk" "$OVL_TARGET" && [ "$CACHE_DIRTY" = "1" ]; then
                 rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
             fi
@@ -306,7 +315,7 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /sys
         fi
         if [ "$JAR_OK" = "1" ]; then
             chmod 0644 "$MODDIR/files/semwifi-service.jar"
-            if apply_ctx /system/framework/semwifi-service.jar "$MODDIR/files/semwifi-service.jar" "u:object_r:system_file:s0"; then
+            if apply_ctx /system/framework/semwifi-service.jar "$MODDIR/files/semwifi-service.jar"; then
                 if mount -o bind "$MODDIR/files/semwifi-service.jar" /system/framework/semwifi-service.jar && [ "$CACHE_DIRTY" = "1" ]; then
                     rm -f /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null
                 fi

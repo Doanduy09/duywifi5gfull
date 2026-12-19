@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.3 (Round-2 Council Security & Resilience Hardening: Least-Privilege Sepolicy, Mixed-Leaf `mq` Repair, Fail-Closed `apply_ctx` & Safe Lock)
+- **Security (SELinux Least-Privilege + Fail-Closed Label Discovery)**: Removed broad `vendor_wcnss_service`/`hal_wifi_default` `adb_data_file` grants from `sepolicy.rule` (relying strictly on `apply_ctx` setting exact `vendor_firmware_file`/`vendor_configs_file` before bind-mount), removed hardcoded fallback labels in `apply_ctx`, and gated `WCNSS_qcom_cfg.ini` bind-mount on `refresh_wcnss_ini` succeeding when OTA/flag refresh is required.
+- **Resilience (Mixed-Leaf `mq` Repair, Strict Foreign-Shaper Skip, Live Lock Protection & Explicit SoftAP Idle Check)**: `ensure_smart_qdisc_on_iface` now upgrades mixed `fq`+`pfifo_fast` `mq` trees and skips interfaces with any non-stock qdisc; `acquire_lock` never steals a lock from a live PID; `uninstall.sh` coordinates with active `service.sh` lock holders; and Wi-Fi country-code cycling requires explicit `mCurrentSoftApInfoMap {}` + `! is_tether_active`.
+
 ## v1.7.2 (Screen-Off One UI 7 Wi-Fi Auto-Reconnect + `mksh` `MAX_ARG_STRLEN` + Multi-Phone Hardened Release)
 - **Critical (Screen-Off Wi-Fi Auto-Reconnect After Driver Country-Code Switch)**: Caught live on `Z Flip3` (`SM-F711B`, One UI 7.0) with screen locked/off: Samsung's `WifiConnectivityManager` defers PNO/auto-join scanning after `cmd wifi set-wifi-enabled enabled` while the screen is off. `service.sh` now triggers `cmd wifi start-scan` after re-enabling Wi-Fi so saved 5 GHz SSIDs reconnect within `< 4s` even when the screen is off at boot or in headless mode.
 

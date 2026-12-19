@@ -27,6 +27,14 @@ if [ -f "$PIDFILE" ]; then
     fi
     rm -f "$PIDFILE" 2>/dev/null
 fi
+# Wait briefly for any in-flight service.sh lock holder (or stop it cleanly) before removing lock
+if [ -d "$LOCKDIR" ]; then
+    LHOLDER=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$LHOLDER" ] && [ -r "/proc/$LHOLDER/cmdline" ] && grep -q "service.sh" "/proc/$LHOLDER/cmdline" 2>/dev/null; then
+        kill "$LHOLDER" 2>/dev/null
+        sleep 1
+    fi
+fi
 rm -rf "$LOCKDIR" /dev/.duywifi5gfull_early_net 2>/dev/null
 
 # 2. Restore kernel TCP sysctls & true vendor RPS directly (works even if service.sh is absent)
