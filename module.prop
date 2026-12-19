@@ -1,7 +1,7 @@
 id=duywifi5gfull
 name=DuyWiFi5GFull
-version=v1.7.6
-versionCode=176
+version=v1.7.7
+versionCode=177
 author=Doanduy09
 description=Ultimate 5G & Wi-Fi 160MHz Router Module (Samsung Flip3/4/5/S23-S25/Fold, OnePlus, Xiaomi, KSU/APatch/Magisk): 2401/2402 Mbps 160MHz + 24h Bridged Keep-Alive + 32-client Additive RRO + Per-Queue Auto-RPS/RFS + Multi-Kernel BBRv3/FQ/fq_codel + SELinux-Guarded WCNSS + QUIC/UDP Turbo + 5G No-PSM.
 updateJson=https://raw.githubusercontent.com/Doanduy09/duywifi5gfull/main/update.json

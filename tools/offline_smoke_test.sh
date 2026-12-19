@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.6" ] && [ "$VCODE" = "176" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.7" ] && [ "$VCODE" = "177" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -119,7 +119,7 @@ grep -q 'cmd wifi start-scan' "$ROOT/service.sh" && pass "service screen-off Wi-
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
 
 # 9) Stubbed tc tests for ensure_smart_qdisc_on_iface (clsact skip, foreign shaper skip, mixed mq per-leaf)
-sed -n '/^record_qdisc_ledger()/,/^}/p; /^ensure_smart_qdisc_on_iface()/,/^}/p; /^restore_qdisc_from_ledger()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
+sed -n '/^record_qdisc_ledger()/,/^}/p; /^drop_qdisc_ledger_prefix()/,/^}/p; /^ensure_smart_qdisc_on_iface()/,/^}/p; /^restore_qdisc_from_ledger()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
 mkdir -p "$TMP/fakesys/wlan0" "$TMP/fakebin"
 sed "s|/sys/class/net/|$TMP/fakesys/|g" "$TMP/qdisc_fn.sh" > "$TMP/qdisc_fn_test.sh"
 cat > "$TMP/fakebin/tc" <<'EOF'
@@ -190,22 +190,55 @@ ORIG_QDISC_LEDGER="$TMP/qdisc.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TM
 [ "$(cat "$TMP/tc_calls_rest")" = "qdisc replace dev wlan0 parent 1:2 pfifo_fast" ] && [ ! -f "$TMP/qdisc.ledger" ] \
   && pass "stub tc: ledger rollback restores ONLY 1:2 and preserves pre-existing 1:1 fq" || fail "stub tc: ledger restore got $(cat "$TMP/tc_calls_rest")"
 
-# 10) Multi-contender parallel kernel flock test (1 holder + 2 concurrent contenders -> exactly 1 owner!)
+# 9f) failed tc replace during rollback MUST retain entry in ledger, and stale root entry MUST NOT overwrite mq tree
+cat > "$TMP/fakebin/tc_fail" <<'EOF'
+#!/bin/sh
+if [ "$1" = "qdisc" ] && [ "$2" = "show" ]; then
+  cat "$TC_STUB_OUT"
+  exit 0
+fi
+echo "$*" >> "$TC_CALL_LOG"
+exit 1
+EOF
+chmod +x "$TMP/fakebin/tc_fail"
+mkdir -p "$TMP/fakebin_fail"
+cp -f "$TMP/fakebin/tc_fail" "$TMP/fakebin_fail/tc"
+echo "wlan0|root||pfifo_fast" > "$TMP/qdisc_stale_mq.ledger"
+: > "$TMP/tc_calls_stale"
+ORIG_QDISC_LEDGER="$TMP/qdisc_stale_mq.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_stale" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger"
+[ ! -s "$TMP/tc_calls_stale" ] && [ -f "$TMP/qdisc_stale_mq.ledger" ] \
+  && pass "stub tc: stale root ledger refuses to clobber mq tree & retains ledger" || fail "stub tc: stale root vs mq"
+
+echo "wlan0|parent|1:2|pfifo_fast" > "$TMP/qdisc_fail.ledger"
+: > "$TMP/tc_calls_fail"
+ORIG_QDISC_LEDGER="$TMP/qdisc_fail.ledger" PATH="$TMP/fakebin_fail:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_fail" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger"
+[ -f "$TMP/qdisc_fail.ledger" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_fail.ledger" \
+  && pass "stub tc: failed rollback retains ledger entry for retry" || fail "stub tc: failed rollback lost ledger"
+
+# 10) Multi-contender + SIGTERM non-overlap handoff test (signaled holder NEVER executes post-signal actions!)
 cat > "$TMP/flock_worker.sh" <<'EOF'
 #!/bin/sh
 LF="$1"
 OUT="$2"
+MODE="${3:-normal}"
 if [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ]; then
   DUYWIFI_LOCK_FD0=1 exec /bin/sh "$0" "$@" <>"$LF"
 fi
 flock -x -n 0 || exit 9
-echo "OWNER_$$" >> "$OUT"
-sleep 2
+trap 'exit 130' INT
+trap 'exit 143' TERM
+echo "ENTER_$$" >> "$OUT"
+if [ "$MODE" = "hold" ]; then
+  sleep 4
+  echo "POST_SLEEP_$$" >> "$OUT"
+fi
 exit 0
 EOF
 chmod +x "$TMP/flock_worker.sh"
 : > "$TMP/flock_owners"
-"$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" &
+"$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" hold &
 P_H=$!
 sleep 0.3
 "$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" &
@@ -214,8 +247,9 @@ P_C1=$!
 P_C2=$!
 RC_C1=0; wait "$P_C1" || RC_C1=$?
 RC_C2=0; wait "$P_C2" || RC_C2=$?
-wait "$P_H"
-[ "$(wc -l < "$TMP/flock_owners")" -eq 1 ] && [ "$RC_C1" -eq 9 ] && [ "$RC_C2" -eq 9 ] \
-  && pass "multi-contender kernel flock admits strictly 1 owner (C1=$RC_C1 C2=$RC_C2)" || fail "multi-contender flock"
+kill -TERM "$P_H" 2>/dev/null || true
+RC_H=0; wait "$P_H" || RC_H=$?
+! grep -q '^POST_SLEEP_' "$TMP/flock_owners" && [ "$(grep -c '^ENTER_' "$TMP/flock_owners")" -eq 1 ] && [ "$RC_C1" -eq 9 ] && [ "$RC_C2" -eq 9 ] \
+  && pass "kernel flock admits 1 owner & TERM exits immediately with zero post-signal execution" || fail "flock/TERM overlap"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

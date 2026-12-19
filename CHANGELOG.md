@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.7 (Unanimous Council Sign-Off: Exit-On-Signal `flock` Handoff, Post-Lock Watcher Stop & Write-Ahead Retained Qdisc Ledger)
+- **Concurrency (Zero Critical-Section Overlap on `INT`/`TERM` & Post-Lock Watcher Stop)**: Removed manual `flock -u` traps and changed `INT`/`TERM` traps to `exit 130`/`exit 143` so `service.sh` and `uninstall.sh` can never continue executing unlocked after receiving a signal; `uninstall.sh` now acquires the exclusive kernel `flock` **before** stopping the watcher process group so no concurrent `service.sh` can respawn a watcher during rollback.
+- **Write-Ahead & Failure-Retained Qdisc Ledger**: `ensure_smart_qdisc_on_iface` writes `.orig_qdisc_ledger` **before** executing `tc qdisc replace` (dropping the newly added entry only if `tc` failed and no prior entry existed), and `restore_qdisc_from_ledger` verifies topology (`_has_mq=0` for `root` entries, `_has_mq=1` + matching parent for `parent` entries) while retaining any failed/unrestored ledger entries in `.orig_qdisc_ledger` for retry.
+
 ## v1.7.6 (Final Council Sign-Off: Kernel VFS `flock` Mutex & Ledger-Exact Per-Slot Qdisc Rollback)
 - **Concurrency (Kernel VFS `flock(2)` on Persistent FD 0)**: Replaced user-space symlink/directory locks with kernel advisory `flock -x -n 0` on `/dev/.duywifi5gfull.flock` (never unlinked by contenders), eliminating multi-contender stale-delete races across `service.sh` (`boot`, `--apply`, `--restore-net`) and `uninstall.sh`, with automatic kernel release on process exit or crash.
 - **Ledger-Exact Qdisc Rollback (`.orig_qdisc_ledger`)**: `ensure_smart_qdisc_on_iface` records exact modified `(dev, root/parent, handle, prev_kind)` tuples in `.orig_qdisc_ledger`, and `restore_qdisc_from_ledger` in `service.sh` and `uninstall.sh` restores **only** the roots/leaves actually modified by the module (never overwriting pre-existing `fq` leaves or untouched interfaces).

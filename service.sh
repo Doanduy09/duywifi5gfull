@@ -189,17 +189,31 @@ read_orig_rps() {
 
 record_qdisc_ledger() {
     local prefix="$1" entry="$2"
-    [ -n "$ORIG_QDISC_LEDGER" ] || return 0
-    grep -qF "$prefix" "$ORIG_QDISC_LEDGER" 2>/dev/null || printf '%s\n' "$entry" >> "$ORIG_QDISC_LEDGER" 2>/dev/null
+    [ -n "$ORIG_QDISC_LEDGER" ] || return 1
+    if grep -qF "$prefix" "$ORIG_QDISC_LEDGER" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s\n' "$entry" >> "$ORIG_QDISC_LEDGER" 2>/dev/null
+}
+
+drop_qdisc_ledger_prefix() {
+    local prefix="$1" tmpf="${ORIG_QDISC_LEDGER}.drop"
+    [ -n "$ORIG_QDISC_LEDGER" ] && [ -f "$ORIG_QDISC_LEDGER" ] || return 0
+    grep -vF "$prefix" "$ORIG_QDISC_LEDGER" > "$tmpf" 2>/dev/null || : > "$tmpf"
+    if [ -s "$tmpf" ]; then
+        mv -f "$tmpf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+    else
+        rm -f "$tmpf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+    fi
 }
 
 # Topology-aware Smart Qdisc helper (FQ for BBR/BBRv3, fq_codel for CUBIC when compiled in kernel):
 # - NEVER flattens or root-replaces multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet)!
 # - Strictly skips interfaces when 'clsact', 'ingress', 'noqueue' (ap_br_*), or any foreign shaper (cake/htb/tbf) is present.
-# - Replaces ONLY explicitly addressable per-leaf 'parent M:N' slots on 'mq' trees and records exact pre-change slots in .orig_qdisc_ledger.
+# - Write-ahead records exact pre-change slots in .orig_qdisc_ledger BEFORE calling tc qdisc replace.
 ensure_smart_qdisc_on_iface() {
     local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind qhandle qwhere qparent
-    local has_mq=0 root_kind=""
+    local has_mq=0 root_kind="" had_prior=0
     case "$want_qd" in
         fq|fq_codel) ;;
         *) return 0 ;;
@@ -223,7 +237,7 @@ ensure_smart_qdisc_on_iface() {
     done <<EOF
 $qout
 EOF
-    # Pass 2: Per-leaf replacement on addressable mq leaves (or root replacement on single-queue stock interfaces)
+    # Pass 2: Write-ahead ledger + per-leaf replacement on addressable mq leaves (or single-queue stock root)
     if [ "$has_mq" = "1" ]; then
         while IFS= read -r ql; do
             [ -z "$ql" ] && continue
@@ -238,8 +252,11 @@ EOF
                 case "$qparent" in
                     :*) ;;
                     *)
-                        if tc qdisc replace dev "$dev" parent "$qparent" "$want_qd" >/dev/null 2>&1; then
-                            record_qdisc_ledger "${dev}|parent|${qparent}|" "${dev}|parent|${qparent}|${qkind}"
+                        had_prior=0
+                        grep -qF "${dev}|parent|${qparent}|" "$ORIG_QDISC_LEDGER" 2>/dev/null && had_prior=1
+                        record_qdisc_ledger "${dev}|parent|${qparent}|" "${dev}|parent|${qparent}|${qkind}" || continue
+                        if ! tc qdisc replace dev "$dev" parent "$qparent" "$want_qd" >/dev/null 2>&1; then
+                            [ "$had_prior" = "0" ] && drop_qdisc_ledger_prefix "${dev}|parent|${qparent}|"
                         fi
                         ;;
                 esac
@@ -249,42 +266,73 @@ $qout
 EOF
     else
         if [ "$root_kind" = "pfifo_fast" ] || { [ "$want_qd" = "fq" ] && [ "$root_kind" = "fq_codel" ]; }; then
-            if tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1; then
-                record_qdisc_ledger "${dev}|root||" "${dev}|root||${root_kind}"
+            had_prior=0
+            grep -qF "${dev}|root||" "$ORIG_QDISC_LEDGER" 2>/dev/null && had_prior=1
+            if record_qdisc_ledger "${dev}|root||" "${dev}|root||${root_kind}"; then
+                if ! tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1; then
+                    [ "$had_prior" = "0" ] && drop_qdisc_ledger_prefix "${dev}|root||"
+                fi
             fi
         fi
     fi
 }
 
 restore_qdisc_from_ledger() {
-    local l_dev l_mode l_parent l_old qout ql _skip
+    local l_dev l_mode l_parent l_old qout ql _skip _has_mq _root_k _cur_pk _restored keepf
     [ -f "$ORIG_QDISC_LEDGER" ] || return 0
-    command -v tc >/dev/null 2>&1 || return 0
+    keepf="${ORIG_QDISC_LEDGER}.keep"
+    : > "$keepf" 2>/dev/null
+    if ! command -v tc >/dev/null 2>&1; then
+        rm -f "$keepf" 2>/dev/null
+        return 1
+    fi
     while IFS='|' read -r l_dev l_mode l_parent l_old; do
         [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
-        [ -d "/sys/class/net/$l_dev" ] || continue
-        qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
-        [ -z "$qout" ] && continue
-        _skip=0
-        while IFS= read -r ql; do
-            [ -z "$ql" ] && continue
-            set -- $ql
-            [ "$1" = "qdisc" ] || continue
-            case "$2" in
-                mq|pfifo_fast|fq|fq_codel) ;;
-                *) _skip=1; break ;;
-            esac
-        done <<EOF
+        _restored=0
+        if [ -d "/sys/class/net/$l_dev" ]; then
+            qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
+            if [ -n "$qout" ]; then
+                _skip=0
+                _has_mq=0
+                _root_k=""
+                _cur_pk=""
+                while IFS= read -r ql; do
+                    [ -z "$ql" ] && continue
+                    set -- $ql
+                    [ "$1" = "qdisc" ] || continue
+                    case "$2" in
+                        mq) _has_mq=1 ;;
+                        pfifo_fast|fq|fq_codel)
+                            [ "$4" = "root" ] && _root_k="$2"
+                            [ "$4" = "parent" ] && [ "$5" = "$l_parent" ] && _cur_pk="$2"
+                            ;;
+                        *) _skip=1; break ;;
+                    esac
+                done <<EOF
 $qout
 EOF
-        [ "$_skip" = "1" ] && continue
-        if [ "$l_mode" = "root" ]; then
-            tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1
-        elif [ "$l_mode" = "parent" ] && [ -n "$l_parent" ]; then
-            tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1
+                if [ "$_skip" = "0" ]; then
+                    if [ "$l_mode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
+                        if [ "$_root_k" = "$l_old" ] || tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1; then
+                            _restored=1
+                        fi
+                    elif [ "$l_mode" = "parent" ] && [ "$_has_mq" = "1" ] && [ -n "$l_parent" ] && [ -n "$_cur_pk" ]; then
+                        if [ "$_cur_pk" = "$l_old" ] || tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1; then
+                            _restored=1
+                        fi
+                    fi
+                fi
+            fi
+        fi
+        if [ "$_restored" != "1" ]; then
+            printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null
         fi
     done < "$ORIG_QDISC_LEDGER"
-    rm -f "$ORIG_QDISC_LEDGER" 2>/dev/null
+    if [ -s "$keepf" ]; then
+        mv -f "$keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+    else
+        rm -f "$keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+    fi
 }
 
 ensure_fq_on_iface() {
@@ -600,7 +648,7 @@ stop_watcher() {
     rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 }
 
-# Kernel VFS advisory flock on FD 0 (LOCKFILE is never unlinked, eliminating all user-space stale-delete races)
+# Kernel VFS advisory flock on FD 0: never manually unlocked before process exit; INT/TERM exit immediately so critical section can never overlap
 acquire_lock() {
     local tries=0
     rm -rf /dev/.duywifi5gfull.lock 2>/dev/null
@@ -615,13 +663,10 @@ acquire_lock() {
     return 0
 }
 
-release_lock() {
-    flock -u 0 2>/dev/null
-}
-
 if [ "$1" = "--restore-net" ]; then
     acquire_lock || exit 1
-    trap release_lock EXIT INT TERM
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     stop_watcher
     restore_net_tuning with_rps
     exit 0
@@ -766,7 +811,8 @@ if [ "$1" != "--apply" ]; then
 fi
 
 acquire_lock || exit 1
-trap release_lock EXIT INT TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Wait briefly for SettingsProvider (guards Direct Boot / BFU against poisoning .orig_settings)
 SETTINGS_OK=0
