@@ -104,13 +104,12 @@ if [ -f "$ORIG_FILE" ]; then
         [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
     done
 fi
-if [ -f "$ORIG_QDISC_LEDGER" ] && [ -r "$ORIG_QDISC_LEDGER" ] && cat "$ORIG_QDISC_LEDGER" >/dev/null 2>&1 && command -v tc >/dev/null 2>&1; then
-    _keepf="${ORIG_QDISC_LEDGER}.keep"
-    if : > "$_keepf" 2>/dev/null; then
-        _any_unres=0
-        _keep_err=0
-        _read_err=0
-        if ! {
+if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
+    if _ledger_data=$(cat "$ORIG_QDISC_LEDGER" 2>/dev/null); then
+        _keepf="${ORIG_QDISC_LEDGER}.keep"
+        if : > "$_keepf" 2>/dev/null; then
+            _any_unres=0
+            _keep_err=0
             while IFS='|' read -r _ldev _lmode _lparent _lold || [ -n "$_ldev" ]; do
                 [ -n "$_ldev" ] && [ -n "$_lold" ] || continue
                 _restored=0
@@ -155,17 +154,16 @@ EOF
                         _keep_err=1
                     fi
                 fi
-            done
-            true
-        } < "$ORIG_QDISC_LEDGER" 2>/dev/null; then
-            _read_err=1
-        fi
-        if [ "$_read_err" = "1" ] || [ "$_keep_err" = "1" ]; then
-            rm -f "$_keepf" 2>/dev/null
-        elif [ "$_any_unres" = "1" ]; then
-            mv -f "$_keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
-        else
-            rm -f "$_keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+            done <<EOF
+$_ledger_data
+EOF
+            if [ "$_keep_err" = "1" ]; then
+                rm -f "$_keepf" 2>/dev/null
+            elif [ "$_any_unres" = "1" ]; then
+                mv -f "$_keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+            else
+                rm -f "$_keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+            fi
         fi
     fi
 fi

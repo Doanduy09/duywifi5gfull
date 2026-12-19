@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.11 (Single-Open EIO-Safe Ledger Slurp & Immediate Post-Flock Watcher Invalidation + Pipeline Child Reap)
+- **Ledger Single-Open EIO Safety**: `restore_qdisc_from_ledger` (`service.sh`) and `uninstall.sh` read `.orig_qdisc_ledger` once via `_ledger_data=$(cat "$ORIG_QDISC_LEDGER")` before creating `.keep` and iterate in memory via `<<EOF`, eliminating any two-open TOCTOU or mid-stream `read` `EIO` from erasing rollback state.
+- **Watcher Lifecycle**: `service.sh` calls `stop_watcher` immediately after acquiring `flock`, `--watch` requires `$PIDFILE` publication under `flock` (`|| exit 0`), sets `EXIT` trap `pkill -P $$`, and signals `$$` from the `ip monitor link` pipeline subshell on generation invalidation so `ip monitor link` exits immediately.
+
 ## v1.7.10 (Watcher Generation-Token + `flock`-Serialized Watcher Actions & Input-Read-Failure Ledger Guard)
 - **Concurrency (Pre-Exec Watcher Escape Closed via `WATCH_GEN_FILE` Token + Per-Action `flock`)**: `service.sh` writes an authorization token to `/dev/.duywifi5gfull_watch.gen` under `flock` before launching `--watch`, while `stop_watcher` and `uninstall.sh` invalidate `/dev/.duywifi5gfull_watch.gen` first under `flock`; `--watch` acquires non-blocking `flock` and validates `WATCH_GEN_FILE == WATCH_TOKEN` before publishing `$PIDFILE` and before every tuning step, preventing even a pre-`exec` paused child from surviving cleanup or reapplying tuning.
 - **Ledger Read-Failure Guard (`_read_err`)**: Both `restore_qdisc_from_ledger` (`service.sh`) and `uninstall.sh` verify ledger readability and capture the compound `< "$ORIG_QDISC_LEDGER"` redirection exit status (`_read_err`), refusing to delete or overwrite `.orig_qdisc_ledger` if opening or reading the ledger fails.

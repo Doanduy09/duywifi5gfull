@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.10" ] && [ "$VCODE" = "180" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.11" ] && [ "$VCODE" = "181" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -217,19 +217,22 @@ ORIG_QDISC_LEDGER="$TMP/qdisc_fail.ledger" PATH="$TMP/fakebin_fail:$PATH" TC_STU
 [ -f "$TMP/qdisc_fail.ledger" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_fail.ledger" \
   && pass "stub tc: failed rollback retains ledger entry for retry" || fail "stub tc: failed rollback lost ledger"
 
-# 9g) unreadable ledger open/read failure MUST NOT delete original ledger
+# 9g) ledger open/read failure (both chmod 000 AND simulated EIO mid-read cat failure, even under root) MUST NOT delete original ledger
 echo "wlan0|parent|1:2|pfifo_fast" > "$TMP/qdisc_unread.ledger"
-chmod 000 "$TMP/qdisc_unread.ledger"
-if [ ! -r "$TMP/qdisc_unread.ledger" ]; then
-  ORIG_QDISC_LEDGER="$TMP/qdisc_unread.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_fail" \
-    sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger" || true
-  chmod 644 "$TMP/qdisc_unread.ledger"
-  [ -f "$TMP/qdisc_unread.ledger" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_unread.ledger" \
-    && pass "stub tc: unreadable ledger failure preserves original ledger" || fail "stub tc: unreadable ledger deleted"
-else
-  chmod 644 "$TMP/qdisc_unread.ledger"
-  pass "stub tc: unreadable ledger check skipped (running as root)"
-fi
+mkdir -p "$TMP/fakebin_eio"
+cp "$TMP/fakebin/tc" "$TMP/fakebin_eio/tc"
+cat > "$TMP/fakebin_eio/cat" <<'EOF'
+#!/bin/sh
+case "$1" in
+  *qdisc_unread.ledger) exit 5 ;;
+esac
+exec /bin/cat "$@"
+EOF
+chmod +x "$TMP/fakebin_eio/cat"
+ORIG_QDISC_LEDGER="$TMP/qdisc_unread.ledger" PATH="$TMP/fakebin_eio:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_fail" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger" && fail "stub tc: EIO ledger read unexpectedly returned 0" || true
+[ -f "$TMP/qdisc_unread.ledger" ] && [ ! -f "$TMP/qdisc_unread.ledger.keep" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_unread.ledger" \
+  && pass "stub tc: ledger open/EIO read failure preserves original ledger untouched" || fail "stub tc: ledger open/EIO read failure corrupted ledger"
 
 # 10) Multi-contender + SIGTERM non-overlap handoff test (signaled holder NEVER executes post-signal actions!)
 cat > "$TMP/flock_worker.sh" <<'EOF'

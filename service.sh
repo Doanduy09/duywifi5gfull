@@ -284,64 +284,61 @@ EOF
 }
 
 restore_qdisc_from_ledger() {
-    local l_dev l_mode l_parent l_old qout ql _skip _has_mq _root_k _cur_pk _restored keepf
-    local _any_unresolved=0 _keep_err=0 _read_err=0
+    local l_dev l_mode l_parent l_old qout ql _skip _has_mq _root_k _cur_pk _restored keepf _ledger_data
+    local _any_unresolved=0 _keep_err=0
     [ -f "$ORIG_QDISC_LEDGER" ] || return 0
-    [ -r "$ORIG_QDISC_LEDGER" ] && cat "$ORIG_QDISC_LEDGER" >/dev/null 2>&1 || return 1
     command -v tc >/dev/null 2>&1 || return 1
+    _ledger_data=$(cat "$ORIG_QDISC_LEDGER" 2>/dev/null) || return 1
     keepf="${ORIG_QDISC_LEDGER}.keep"
     : > "$keepf" 2>/dev/null || return 1
-    if ! {
-        while IFS='|' read -r l_dev l_mode l_parent l_old || [ -n "$l_dev" ]; do
-            [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
-            _restored=0
-            if [ -d "/sys/class/net/$l_dev" ]; then
-                qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
-                if [ -n "$qout" ]; then
-                    _skip=0
-                    _has_mq=0
-                    _root_k=""
-                    _cur_pk=""
-                    while IFS= read -r ql; do
-                        [ -z "$ql" ] && continue
-                        set -- $ql
-                        [ "$1" = "qdisc" ] || continue
-                        case "$2" in
-                            mq) _has_mq=1 ;;
-                            pfifo_fast|fq|fq_codel)
-                                [ "$4" = "root" ] && _root_k="$2"
-                                [ "$4" = "parent" ] && [ "$5" = "$l_parent" ] && _cur_pk="$2"
-                                ;;
-                            *) _skip=1; break ;;
-                        esac
-                    done <<EOF
+    while IFS='|' read -r l_dev l_mode l_parent l_old || [ -n "$l_dev" ]; do
+        [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
+        _restored=0
+        if [ -d "/sys/class/net/$l_dev" ]; then
+            qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
+            if [ -n "$qout" ]; then
+                _skip=0
+                _has_mq=0
+                _root_k=""
+                _cur_pk=""
+                while IFS= read -r ql; do
+                    [ -z "$ql" ] && continue
+                    set -- $ql
+                    [ "$1" = "qdisc" ] || continue
+                    case "$2" in
+                        mq) _has_mq=1 ;;
+                        pfifo_fast|fq|fq_codel)
+                            [ "$4" = "root" ] && _root_k="$2"
+                            [ "$4" = "parent" ] && [ "$5" = "$l_parent" ] && _cur_pk="$2"
+                            ;;
+                        *) _skip=1; break ;;
+                    esac
+                done <<EOF
 $qout
 EOF
-                    if [ "$_skip" = "0" ]; then
-                        if [ "$l_mode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
-                            if [ "$_root_k" = "$l_old" ] || tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1; then
-                                _restored=1
-                            fi
-                        elif [ "$l_mode" = "parent" ] && [ "$_has_mq" = "1" ] && [ -n "$l_parent" ] && [ -n "$_cur_pk" ]; then
-                            if [ "$_cur_pk" = "$l_old" ] || tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1; then
-                                _restored=1
-                            fi
+                if [ "$_skip" = "0" ]; then
+                    if [ "$l_mode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
+                        if [ "$_root_k" = "$l_old" ] || tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1; then
+                            _restored=1
+                        fi
+                    elif [ "$l_mode" = "parent" ] && [ "$_has_mq" = "1" ] && [ -n "$l_parent" ] && [ -n "$_cur_pk" ]; then
+                        if [ "$_cur_pk" = "$l_old" ] || tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1; then
+                            _restored=1
                         fi
                     fi
                 fi
             fi
-            if [ "$_restored" != "1" ]; then
-                _any_unresolved=1
-                if ! printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null; then
-                    _keep_err=1
-                fi
+        fi
+        if [ "$_restored" != "1" ]; then
+            _any_unresolved=1
+            if ! printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null; then
+                _keep_err=1
             fi
-        done
-        true
-    } < "$ORIG_QDISC_LEDGER" 2>/dev/null; then
-        _read_err=1
-    fi
-    if [ "$_read_err" = "1" ] || [ "$_keep_err" = "1" ]; then
+        fi
+    done <<EOF
+$_ledger_data
+EOF
+    if [ "$_keep_err" = "1" ]; then
         rm -f "$keepf" 2>/dev/null
         return 1
     elif [ "$_any_unresolved" = "1" ]; then
@@ -713,7 +710,8 @@ fi
 # Watcher sub-mode: ultra-low-CPU event-driven netlink monitor with generation-token & flock-serialized tuning
 if [ "$1" = "--watch" ]; then
     trap '' HUP
-    trap 'pkill -P $$ 2>/dev/null; exit 0' INT TERM
+    trap 'pkill -P $$ 2>/dev/null' EXIT
+    trap 'exit 0' INT TERM
     BAL_MASK="$2"
     PERF_MASK="$3"
     MEM_KB="$4"
@@ -727,7 +725,7 @@ if [ "$1" = "--watch" ]; then
         while ! flock -x -n 0 2>/dev/null; do
             watch_still_valid || return 10
             wt=$((wt + 1))
-            [ "$wt" -ge 5 ] && return 1
+            [ "$wt" -ge 25 ] && return 1
             sleep 1
         done
         watch_still_valid || return 10
@@ -735,10 +733,9 @@ if [ "$1" = "--watch" ]; then
     }
     watch_still_valid || exit 0
     (
-        acquire_watch_flock || exit $?
-        printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
-    ) <>"$LOCKFILE"
-    [ "$?" -eq 10 ] && exit 0
+        acquire_watch_flock || exit 1
+        printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null || exit 1
+    ) <>"$LOCKFILE" || exit 0
     watch_still_valid || exit 0
     [ -z "$MEM_KB" ] && MEM_KB=$(get_mem_kb)
     [ -z "$BAL_MASK" ] && BAL_MASK="06"
@@ -757,7 +754,7 @@ if [ "$1" = "--watch" ]; then
             last_ts=0
             last_cell_cc_ts=0
             ip monitor link 2>/dev/null | while IFS= read -r line; do
-                watch_still_valid || exit 0
+                watch_still_valid || { kill -TERM "$$" 2>/dev/null; exit 0; }
                 # Ignore link-layer detail lines; handle tether DOWN/Deleted only for auto-RPS downshift
                 case "$line" in
                     *"link/"*) continue ;;
@@ -778,7 +775,7 @@ if [ "$1" = "--watch" ]; then
                                         watch_still_valid || exit 10
                                         apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
                                     ) <>"$LOCKFILE"
-                                    [ "$?" -eq 10 ] && exit 0
+                                    [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
                                 fi
                                 ;;
                         esac
@@ -816,7 +813,7 @@ if [ "$1" = "--watch" ]; then
                             fi
                         fi
                     ) <>"$LOCKFILE"
-                    [ "$?" -eq 10 ] && exit 0
+                    [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
                 fi
                 now_ts=$(date +%s 2>/dev/null)
                 # Global 2s cooldown rate-limits cluster gearshift, sysctl drift checks & Wi-Fi Country Code IPC
@@ -830,7 +827,7 @@ if [ "$1" = "--watch" ]; then
                             watch_still_valid || exit 10
                             apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
                         ) <>"$LOCKFILE"
-                        [ "$?" -eq 10 ] && exit 0
+                        [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
                     elif [ "$NET_TUNING" = "1" ]; then
                         cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
                         cur_ns=$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)
@@ -840,7 +837,7 @@ if [ "$1" = "--watch" ]; then
                                 watch_still_valid || exit 10
                                 apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
                             ) <>"$LOCKFILE"
-                            [ "$?" -eq 10 ] && exit 0
+                            [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
                         fi
                     fi
                     # Re-enforce Country Code on STA/SoftAP up OR cellular reconnect (rate-limited 30s for cell)
@@ -868,7 +865,7 @@ if [ "$1" = "--watch" ]; then
                                         ;;
                                 esac
                             ) <>"$LOCKFILE"
-                            [ "$?" -eq 10 ] && exit 0
+                            [ "$?" -eq 10 ] && { kill -TERM "$$" 2>/dev/null; exit 0; }
                         fi
                     fi
                 fi
@@ -905,6 +902,8 @@ fi
 acquire_lock || exit 1
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Stop any prior watcher generation IMMEDIATELY upon acquiring exclusive flock (before SettingsProvider/snapshot work)
+stop_watcher
 
 # Wait briefly for SettingsProvider (guards Direct Boot / BFU against poisoning .orig_settings)
 SETTINGS_OK=0
@@ -1094,7 +1093,7 @@ WATCH_DELAY=20
 [ "$1" = "--apply" ] && WATCH_DELAY=0
 SH_BIN=$(command -v sh 2>/dev/null)
 [ -z "$SH_BIN" ] && SH_BIN="/system/bin/sh"
-WATCH_TOKEN="$$_$(date +%s 2>/dev/null)"
+WATCH_TOKEN="$$_$(date +%s 2>/dev/null)_${RANDOM:-0}"
 if printf '%s\n' "$WATCH_TOKEN" > "$WATCH_GEN_FILE" 2>/dev/null; then
     if command -v setsid >/dev/null 2>&1; then
         setsid "$SH_BIN" "$MODDIR/service.sh" --watch "$BAL_MASK" "$PERF_MASK" "$MEM_KB" "$WATCH_DELAY" "$WATCH_TOKEN" </dev/null >/dev/null 2>&1 &
