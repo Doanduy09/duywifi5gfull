@@ -76,17 +76,20 @@ file_sha256() {
 
 refresh_wcnss_ini() {
     local src="$1" dst="$2" ignore_cac="$3" router_max="${4:-1}"
-    local cur_w target_w cur_p target_p cac_val=1 rmax_val=1 k
+    local cur_w target_w cur_p target_p cur_med tune_bus=1 cac_val=1 rmax_val=1 k
     cp -f "$src" "$dst" || return 1
     sed -i 's/\r$//' "$dst"
 
-    cur_w=$(awk -F= '/^[[:blank:]]*gVhtChannelWidth[[:blank:]]*=/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
+    cur_w=$(awk -F= '/^[[:blank:]]*gVhtChannelWidth[[:blank:]]*=/{sub(/#.*/,"",$2); gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
     target_w=3
     [ -n "$cur_w" ] && [ "$cur_w" -gt 3 ] 2>/dev/null && target_w="$cur_w"
 
-    cur_p=$(awk -F= '/^[[:blank:]]*gSoftApMaxPeers[[:blank:]]*=/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
+    cur_p=$(awk -F= '/^[[:blank:]]*gSoftApMaxPeers[[:blank:]]*=/{sub(/#.*/,"",$2); gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
     target_p=16
     [ -n "$cur_p" ] && [ "$cur_p" -gt 16 ] 2>/dev/null && target_p="$cur_p"
+
+    cur_med=$(awk -F= '/^[[:blank:]]*gBusBandwidthMediumThreshold[[:blank:]]*=/{sub(/#.*/,"",$2); gsub(/[^0-9]/,"",$2); print $2; exit}' "$dst" 2>/dev/null)
+    [ -n "$cur_med" ] && [ "$cur_med" -ge 1000 ] 2>/dev/null && tune_bus=0
 
     [ "$ignore_cac" = "0" ] && cac_val=0
     [ "$router_max" = "0" ] && rmax_val=0
@@ -109,16 +112,22 @@ refresh_wcnss_ini() {
     if [ "$rmax_val" = "1" ]; then
         for k in \
             enable_bus_suspend_in_sap_mode \
-            gRuntimePMDelay \
-            gBusBandwidthHighThreshold \
-            gBusBandwidthMidHighThreshold \
-            gBusBandwidthVeryHighThreshold
+            gRuntimePMDelay
         do
             sed -i "/^[[:blank:]]*${k}[[:blank:]]*=/d" "$dst"
         done
+        if [ "$tune_bus" = "1" ]; then
+            for k in \
+                gBusBandwidthHighThreshold \
+                gBusBandwidthMidHighThreshold \
+                gBusBandwidthVeryHighThreshold
+            do
+                sed -i "/^[[:blank:]]*${k}[[:blank:]]*=/d" "$dst"
+            done
+        fi
     fi
 
-    awk -v tw="$target_w" -v tp="$target_p" -v ic="$cac_val" -v rm="$rmax_val" '
+    if ! awk -v tw="$target_w" -v tp="$target_p" -v ic="$cac_val" -v rm="$rmax_val" -v tb="$tune_bus" '
         BEGIN { done_ins = 0 }
         function emit_keys() {
             print "gVhtChannelWidth=" tw
@@ -135,9 +144,11 @@ refresh_wcnss_ini() {
             if (rm == 1) {
                 print "enable_bus_suspend_in_sap_mode=0"
                 print "gRuntimePMDelay=2000"
-                print "gBusBandwidthHighThreshold=1000"
-                print "gBusBandwidthMidHighThreshold=2500"
-                print "gBusBandwidthVeryHighThreshold=5000"
+                if (tb == 1) {
+                    print "gBusBandwidthHighThreshold=1000"
+                    print "gBusBandwidthMidHighThreshold=2500"
+                    print "gBusBandwidthVeryHighThreshold=5000"
+                }
             }
         }
         /^[[:blank:]]*END[[:blank:]]*$/ && !done_ins {
@@ -150,14 +161,17 @@ refresh_wcnss_ini() {
                 emit_keys()
             }
         }
-    ' "$dst" > "${dst}.tmp" && mv -f "${dst}.tmp" "$dst"
+    ' "$dst" > "${dst}.tmp" || ! mv -f "${dst}.tmp" "$dst"; then
+        rm -f "${dst}.tmp" 2>/dev/null
+        return 1
+    fi
     return 0
 }
 
 # Persistent skip/warning log (module.log is rewritten after boot_completed)
 : > "$MODDIR/mount_skip.log" 2>/dev/null
 
-# 0. Early BBR/BBRv3 + FQ setup BEFORE netd/rmnet/wlan bring up interfaces
+# 0. Early BBR/BBRv3 + FQ (or CUBIC + fq_codel when supported) BEFORE netd/rmnet/wlan bring up interfaces
 NET_TUNING=$(read_cfg NET_TUNING 1)
 if [ "$NET_TUNING" = "1" ]; then
     if [ ! -f "$EARLY_NET_FILE" ]; then
@@ -167,16 +181,21 @@ if [ "$NET_TUNING" = "1" ]; then
         } > "$EARLY_NET_FILE" 2>/dev/null
     fi
     avail_cc=$(tr '\n\t' '  ' < /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)
+    bbr_set=0
     for cc in bbr3 bbr; do
         case " $avail_cc " in
             *" $cc "*)
                 if echo "$cc" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null; then
                     echo "fq" > /proc/sys/net/core/default_qdisc 2>/dev/null
+                    bbr_set=1
                     break
                 fi
                 ;;
         esac
     done
+    if [ "$bbr_set" = "0" ] && [ "$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)" = "pfifo_fast" ]; then
+        echo "fq_codel" > /proc/sys/net/core/default_qdisc 2>/dev/null
+    fi
 fi
 
 # 1. Qualcomm WCNSS_qcom_cfg.ini bind mount (auto-refreshes on ROM OTA, IGNORE_CAC, or ROUTER_MAX edit!)
@@ -206,8 +225,11 @@ if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.t
             fi
         fi
         chmod 0644 "$MODDIR/files/WCNSS_qcom_cfg.ini"
-        apply_ctx "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" "u:object_r:vendor_configs_file:s0"
-        mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
+        if apply_ctx "$INI_TARGET" "$MODDIR/files/WCNSS_qcom_cfg.ini" "u:object_r:vendor_configs_file:s0"; then
+            mount -o bind "$MODDIR/files/WCNSS_qcom_cfg.ini" "$INI_TARGET"
+        else
+            echo "wcnss_ini_ctx_skip target=$INI_TARGET" >> "$MODDIR/mount_skip.log" 2>/dev/null
+        fi
     fi
 fi
 
@@ -240,8 +262,11 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/h
         if [ "$HOSTAPD_OK" = "1" ]; then
             chown 0:2000 "$MODDIR/files/hostapd"
             chmod 0755 "$MODDIR/files/hostapd"
-            apply_ctx /vendor/bin/hw/hostapd "$MODDIR/files/hostapd" "u:object_r:hal_wifi_hostapd_default_exec:s0"
-            mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
+            if apply_ctx /vendor/bin/hw/hostapd "$MODDIR/files/hostapd" "u:object_r:hal_wifi_hostapd_default_exec:s0"; then
+                mount -o bind "$MODDIR/files/hostapd" /vendor/bin/hw/hostapd
+            else
+                echo "hostapd_ctx_skip" >> "$MODDIR/mount_skip.log" 2>/dev/null
+            fi
         else
             echo "hostapd_skip sha=$STOCK_H expect=${EXPECT_H:-none}" >> "$MODDIR/mount_skip.log" 2>/dev/null
         fi
@@ -257,9 +282,12 @@ if [ -f "$MODDIR/files/SoftapOverlay.apk" ] && [ -f "$MODDIR/files/overlay_targe
     OVL_TARGET=$(head -n 1 "$MODDIR/files/overlay_target.txt")
     if [ -n "$OVL_TARGET" ] && [ -f "$OVL_TARGET" ] && ! is_mounted "$OVL_TARGET"; then
         chmod 0644 "$MODDIR/files/SoftapOverlay.apk"
-        apply_ctx "$OVL_TARGET" "$MODDIR/files/SoftapOverlay.apk" "u:object_r:system_file:s0"
-        if mount -o bind "$MODDIR/files/SoftapOverlay.apk" "$OVL_TARGET" && [ "$CACHE_DIRTY" = "1" ]; then
-            rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
+        if apply_ctx "$OVL_TARGET" "$MODDIR/files/SoftapOverlay.apk" "u:object_r:system_file:s0"; then
+            if mount -o bind "$MODDIR/files/SoftapOverlay.apk" "$OVL_TARGET" && [ "$CACHE_DIRTY" = "1" ]; then
+                rm -f /data/resource-cache/*SoftapOverlay*idmap 2>/dev/null
+            fi
+        else
+            echo "overlay_ctx_skip target=$OVL_TARGET" >> "$MODDIR/mount_skip.log" 2>/dev/null
         fi
     fi
 fi
@@ -278,9 +306,12 @@ if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/semwifi-service.jar" ] && [ -f /sys
         fi
         if [ "$JAR_OK" = "1" ]; then
             chmod 0644 "$MODDIR/files/semwifi-service.jar"
-            apply_ctx /system/framework/semwifi-service.jar "$MODDIR/files/semwifi-service.jar" "u:object_r:system_file:s0"
-            if mount -o bind "$MODDIR/files/semwifi-service.jar" /system/framework/semwifi-service.jar && [ "$CACHE_DIRTY" = "1" ]; then
-                rm -f /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null
+            if apply_ctx /system/framework/semwifi-service.jar "$MODDIR/files/semwifi-service.jar" "u:object_r:system_file:s0"; then
+                if mount -o bind "$MODDIR/files/semwifi-service.jar" /system/framework/semwifi-service.jar && [ "$CACHE_DIRTY" = "1" ]; then
+                    rm -f /data/dalvik-cache/*/system@framework@semwifi-service.jar* 2>/dev/null
+                fi
+            else
+                echo "semwifi_ctx_skip" >> "$MODDIR/mount_skip.log" 2>/dev/null
             fi
         else
             echo "semwifi_skip sha=$STOCK_J expect=${EXPECT_J:-none}" >> "$MODDIR/mount_skip.log" 2>/dev/null

@@ -149,52 +149,95 @@ compute_rps_mask() {
 }
 
 snapshot_rps_once() {
-    local rps="$1" key cur
+    local rps="$1" key cur fc cur_fc
     key=${rps#/sys/class/net/}
-    key=${key%/queues/*}
+    key=${key%/rps_cpus}
     [ -z "$key" ] && return 0
-    grep -q "^${key}=" "$ORIG_RPS_FILE" 2>/dev/null && return 0
-    cur=$(cat "$rps" 2>/dev/null | tr -d '\r\n ')
-    [ -n "$cur" ] && printf '%s=%s\n' "$key" "$cur" >> "$ORIG_RPS_FILE" 2>/dev/null
+    if ! grep -q "^${key}=" "$ORIG_RPS_FILE" 2>/dev/null; then
+        cur=$(cat "$rps" 2>/dev/null | tr -d '\r\n ')
+        [ -n "$cur" ] && printf '%s=%s\n' "$key" "$cur" >> "$ORIG_RPS_FILE" 2>/dev/null
+    fi
+    fc="${rps%rps_cpus}rps_flow_cnt"
+    if [ -r "$fc" ] && ! grep -q "^${key}:fc=" "$ORIG_RPS_FILE" 2>/dev/null; then
+        cur_fc=$(cat "$fc" 2>/dev/null | tr -d '\r\n ')
+        [ -n "$cur_fc" ] && printf '%s:fc=%s\n' "$key" "$cur_fc" >> "$ORIG_RPS_FILE" 2>/dev/null
+    fi
 }
 
 read_orig_rps() {
-    grep -m1 "^${1}=" "$ORIG_RPS_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n '
+    local val legacy
+    val=$(grep -m1 "^${1}=" "$ORIG_RPS_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+    if [ -z "$val" ]; then
+        case "$1" in
+            *:fc) ;;
+            */*)
+                legacy=${1%/queues/*}
+                val=$(grep -m1 "^${legacy}=" "$ORIG_RPS_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r\n ')
+                ;;
+        esac
+    fi
+    printf '%s\n' "$val"
 }
 
-# Topology-aware FQ helper:
-# - NEVER flattens multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet) into single-queue 'fq'!
-# - Preserves 'noqueue' on bridges (ap_br_*).
-# - Upgrades single-queue 'pfifo_fast' (e.g. rmnet_ipa0, tun0) -> 'fq',
-#   and refreshes 'mq' children -> 'fq' via 'root mq' only if children are still pfifo_fast.
-ensure_fq_on_iface() {
-    local dev="$1" qout
+# Topology-aware Smart Qdisc helper (FQ for BBR/BBRv3, fq_codel for CUBIC when compiled in kernel):
+# - NEVER flattens multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet) into single-queue!
+# - Preserves 'noqueue' bridges (ap_br_*), Android eBPF 'clsact ffff:', VPN 'tun*', and custom shapers (cake/htb/tbf).
+ensure_smart_qdisc_on_iface() {
+    local dev="$1" want_qd="${2:-fq}" qout
+    case "$want_qd" in
+        fq|fq_codel) ;;
+        *) return 0 ;;
+    esac
     command -v tc >/dev/null 2>&1 || return 0
     [ -d "/sys/class/net/$dev" ] || return 0
     qout=$(tc qdisc show dev "$dev" 2>/dev/null)
     case "$qout" in
-        *"qdisc noqueue "*) return 0 ;;
-        *"qdisc mq "*)
-            case "$qout" in
-                *"qdisc fq "*) return 0 ;;
-                *"qdisc pfifo_fast "*|*"qdisc fq_codel "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
-            esac
+        *"qdisc noqueue "*|*"qdisc cake "*|*"qdisc htb "*|*"qdisc tbf "*|*"qdisc hfsc "*)
+            return 0
             ;;
-        *"qdisc pfifo_fast "*|*"qdisc fq_codel "*)
-            tc qdisc replace dev "$dev" root fq >/dev/null 2>&1
+        *"qdisc mq "*)
+            if [ "$want_qd" = "fq" ]; then
+                case "$qout" in
+                    *"qdisc fq "*) return 0 ;;
+                    *"qdisc pfifo_fast "*|*"qdisc fq_codel "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
+                esac
+            else
+                case "$qout" in
+                    *"qdisc fq_codel "*|*"qdisc fq "*) return 0 ;;
+                    *"qdisc pfifo_fast "*) tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 ;;
+                esac
+            fi
+            ;;
+        *"qdisc pfifo_fast "*)
+            tc qdisc replace dev "$dev" root "$want_qd" >/dev/null 2>&1
+            ;;
+        *"qdisc fq_codel "*)
+            [ "$want_qd" = "fq" ] && tc qdisc replace dev "$dev" root fq >/dev/null 2>&1
             ;;
     esac
 }
 
-apply_fq_on_ifaces() {
-    local dev
+ensure_fq_on_iface() {
+    ensure_smart_qdisc_on_iface "$1" fq
+}
+
+apply_smart_qdisc_on_ifaces() {
+    local want_qd="${1:-fq}" dev
+    case "$want_qd" in
+        fq|fq_codel) ;;
+        *) return 0 ;;
+    esac
     command -v tc >/dev/null 2>&1 || return 0
     for dev in /sys/class/net/rmnet* /sys/class/net/v4-rmnet* /sys/class/net/ccmni* /sys/class/net/v4-ccmni* \
                /sys/class/net/wlan* /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/rndis* \
-               /sys/class/net/ncm* /sys/class/net/tun*; do
+               /sys/class/net/ncm*; do
         [ -d "$dev" ] || continue
-        ensure_fq_on_iface "${dev#/sys/class/net/}"
+        ensure_smart_qdisc_on_iface "${dev#/sys/class/net/}" "$want_qd"
     done
+}
+
+apply_fq_on_ifaces() {
+    apply_smart_qdisc_on_ifaces fq
 }
 
 # Detect if Mobile Hotspot or USB Tethering is actively UP (drives RPS_PROFILE=auto gearshift)
@@ -259,15 +302,18 @@ apply_net_tuning() {
                     ;;
             esac
         done
-        # Only force fq when BBR/BBRv3 is actually active; keep fq_codel/stock for CUBIC!
+        # Only force fq when BBR/BBRv3 is actually active; upgrade CUBIC live queues to fq_codel when kernel supports it!
         if [ "$cc_is_bbr" = "1" ]; then
             echo "fq" > /proc/sys/net/core/default_qdisc 2>/dev/null
-            apply_fq_on_ifaces
         else
             cur_qd=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
             if [ "$cur_qd" = "pfifo_fast" ]; then
                 echo "fq_codel" > /proc/sys/net/core/default_qdisc 2>/dev/null
             fi
+        fi
+        cur_qd=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
+        if [ "$cur_qd" = "fq" ] || [ "$cur_qd" = "fq_codel" ]; then
+            apply_smart_qdisc_on_ifaces "$cur_qd"
         fi
 
         if [ -n "$mem_kb" ] && [ "$mem_kb" -ge 6291456 ] 2>/dev/null; then
@@ -354,12 +400,15 @@ apply_net_tuning() {
         do
             [ -w "$rps" ] || continue
             key=${rps#/sys/class/net/}
-            key=${key%/queues/*}
+            key=${key%/rps_cpus}
             orig_v=$(read_orig_rps "$key")
             [ -z "$orig_v" ] && orig_v="00"
             echo "$orig_v" > "$rps" 2>/dev/null
             fc="${rps%rps_cpus}rps_flow_cnt"
-            [ -w "$fc" ] && echo "0" > "$fc" 2>/dev/null
+            if [ -w "$fc" ]; then
+                orig_fc=$(read_orig_rps "${key}:fc")
+                echo "${orig_fc:-0}" > "$fc" 2>/dev/null
+            fi
         done
     fi
 }
@@ -397,13 +446,14 @@ snapshot_orig_net() {
         printf 'ORIG_UDP_R=%s\n' "$(cat /proc/sys/net/ipv4/udp_rmem_min 2>/dev/null)"
         printf 'ORIG_UDP_W=%s\n' "$(cat /proc/sys/net/ipv4/udp_wmem_min 2>/dev/null)"
         printf 'ORIG_BUDGET=%s\n' "$(cat /proc/sys/net/core/netdev_budget 2>/dev/null)"
+        printf 'ORIG_CONNTRACK=%s\n' "$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)"
         printf 'ORIG_TW=%s\n' "$(cat /proc/sys/net/ipv4/tcp_tw_reuse 2>/dev/null)"
         printf 'ORIG_RFS_GLOBAL=%s\n' "$(cat /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null)"
     } >> "$ORIG_FILE" 2>/dev/null
 }
 
 restore_net_tuning() {
-    local v rps key orig_v fc
+    local v rps key orig_v orig_fc fc
     if [ -f "$ORIG_FILE" ]; then
         for pair in \
             "ORIG_CC:/proc/sys/net/ipv4/tcp_congestion_control" \
@@ -422,6 +472,7 @@ restore_net_tuning() {
             "ORIG_UDP_R:/proc/sys/net/ipv4/udp_rmem_min" \
             "ORIG_UDP_W:/proc/sys/net/ipv4/udp_wmem_min" \
             "ORIG_BUDGET:/proc/sys/net/core/netdev_budget" \
+            "ORIG_CONNTRACK:/proc/sys/net/netfilter/nf_conntrack_max" \
             "ORIG_TW:/proc/sys/net/ipv4/tcp_tw_reuse"
         do
             v=$(read_orig "${pair%%:*}")
@@ -444,12 +495,15 @@ restore_net_tuning() {
         do
             [ -w "$rps" ] || continue
             key=${rps#/sys/class/net/}
-            key=${key%/queues/*}
+            key=${key%/rps_cpus}
             orig_v=$(read_orig_rps "$key")
             [ -z "$orig_v" ] && orig_v="00"
             echo "$orig_v" > "$rps" 2>/dev/null
             fc="${rps%rps_cpus}rps_flow_cnt"
-            [ -w "$fc" ] && echo "0" > "$fc" 2>/dev/null
+            if [ -w "$fc" ]; then
+                orig_fc=$(read_orig_rps "${key}:fc")
+                echo "${orig_fc:-0}" > "$fc" 2>/dev/null
+            fi
         done
     fi
 }
@@ -566,26 +620,30 @@ if [ "$1" = "--watch" ]; then
                     tun*|ppp*) tag="vpn" ;;
                 esac
                 [ -z "$tag" ] && continue
+                # Fast-path per-interface tuning runs IMMEDIATELY on every link-up (never drops 2nd iface in <2s burst)
+                if [ "$tag" != "vpn" ]; then
+                    apply_rps_on_iface "$iface" "$CUR_RPS_MASK"
+                    if [ "$NET_TUNING" = "1" ]; then
+                        LIVE_DEF_QD=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
+                        if [ "$LIVE_DEF_QD" = "fq" ] || [ "$LIVE_DEF_QD" = "fq_codel" ]; then
+                            ensure_smart_qdisc_on_iface "$iface" "$LIVE_DEF_QD"
+                            [ "$tag" = "cell" ] && ensure_smart_qdisc_on_iface "rmnet_ipa0" "$LIVE_DEF_QD"
+                        fi
+                    fi
+                fi
                 now_ts=$(date +%s 2>/dev/null)
-                # Global 2s cooldown coalesces multi-interface bursts without stalling pipe
+                # Global 2s cooldown rate-limits cluster gearshift, sysctl drift checks & Wi-Fi Country Code IPC
                 if [ -z "$now_ts" ] || [ $((now_ts - last_ts)) -ge 2 ]; then
                     [ -n "$now_ts" ] && last_ts=$now_ts
                     NEW_RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
                     if [ "$NEW_RPS_MASK" != "$CUR_RPS_MASK" ]; then
                         CUR_RPS_MASK="$NEW_RPS_MASK"
                         apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
-                    else
-                        # Fast-path: tune ONLY the newly UP iface; full re-apply only if CC/notsent drifted (e.g. box_for_root restart)
-                        apply_rps_on_iface "$iface" "$CUR_RPS_MASK"
-                        if [ "$NET_TUNING" = "1" ]; then
-                            cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
-                            cur_ns=$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)
-                            if [ -n "$WANT_CC" ] && { [ "$cur_cc" != "$WANT_CC" ] || [ "$cur_ns" != "131072" ]; }; then
-                                apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
-                            elif [ "$WANT_CC" = "bbr3" ] || [ "$WANT_CC" = "bbr" ]; then
-                                ensure_fq_on_iface "$iface"
-                                [ "$tag" = "cell" ] && ensure_fq_on_iface "rmnet_ipa0"
-                            fi
+                    elif [ "$NET_TUNING" = "1" ]; then
+                        cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
+                        cur_ns=$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)
+                        if [ -n "$WANT_CC" ] && { [ "$cur_cc" != "$WANT_CC" ] || [ "$cur_ns" != "131072" ]; }; then
+                            apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
                         fi
                     fi
                     # Re-enforce Country Code on STA/SoftAP up OR cellular reconnect (rate-limited 30s for cell)
@@ -735,7 +793,9 @@ if [ "$SETTINGS_OK" = "1" ]; then
     fi
 fi
 
-# 3. Apply initial TCP/UDP & adaptive cluster-aware RPS/RFS tuning (or restore true vendor stock)
+# 3. Stop old watcher process group FIRST so it cannot race live sysctl/RPS/Country Code apply
+stop_watcher
+
 MEM_KB=$(get_mem_kb)
 BAL_MASK=$(compute_rps_mask balanced)
 PERF_MASK=$(compute_rps_mask performance)
@@ -744,9 +804,6 @@ PERF_MASK=$(compute_rps_mask performance)
 RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
 [ "$NET_TUNING" = "0" ] && restore_net_tuning
 apply_net_tuning "$RPS_MASK" "$MEM_KB"
-
-# Kill entire old watcher process group BEFORE changing Wi-Fi / Country Code
-stop_watcher
 
 # 4. Unlock Wi-Fi 160MHz via Country Code (safe: never kills active Hotspot/VoWiFi or unassociated boot Wi-Fi)
 wifi_on=$(settings get global wifi_on 2>/dev/null)

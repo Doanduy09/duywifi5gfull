@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline smoke tests (no device) for DuyWiFi5GFull v1.5.0
+# Offline smoke tests (no device) for DuyWiFi5GFull v1.7.0
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.6.0" ] && [ "$VCODE" = "160" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.0" ] && [ "$VCODE" = "170" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=US$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=US" || fail "WIFI_COUNTRY"
@@ -52,17 +52,18 @@ sh -c ". '$TMP/stamps.sh'
   [ ! -f '$TMP/clean_stamp' ] || exit 4
 " && pass "b5q stock/patch stamp separation & poison rejection" || fail "stamp helpers"
 
-# 4) INI patcher: POSIX [[:blank:]], CRLF, tab-indented key, unrelated 't' key, multi-END
+# 4) INI patcher: POSIX [[:blank:]], CRLF, inline '#' digit comments, monotonic bus threshold guard, multi-END
 sed -n '/^patch_wcnss_ini()/,/^}/p' "$ROOT/customize.sh" > "$TMP/ini_fn.sh"
-printf 'gVhtChannelWidth=2\r\n\tgIgnoreCAC=0\r\ntgSoftApMaxPeers=10\r\nEND\r\n# trailing\r\nEND\r\n' > "$TMP/raw.ini"
+printf 'gVhtChannelWidth=2 # mode 3/4 160MHz\r\n\tgIgnoreCAC=0\r\ntgSoftApMaxPeers=10\r\nEND\r\n# trailing\r\nEND\r\n' > "$TMP/raw.ini"
 sh -c ". '$TMP/ini_fn.sh'; patch_wcnss_ini '$TMP/raw.ini' '$TMP/out.ini' 1"
-[ "$(grep -c '^gIgnoreCAC=1$' "$TMP/out.ini")" -eq 1 ] && \
+[ "$(grep -c '^gVhtChannelWidth=3$' "$TMP/out.ini")" -eq 1 ] && \
+  [ "$(grep -c '^gIgnoreCAC=1$' "$TMP/out.ini")" -eq 1 ] && \
   [ "$(grep -c '^discardDFSchannelforMode=0$' "$TMP/out.ini")" -eq 1 ] && \
   [ "$(grep -c '^enable_bus_suspend_in_sap_mode=0$' "$TMP/out.ini")" -eq 1 ] && \
   [ "$(grep -c '^gBusBandwidthHighThreshold=1000$' "$TMP/out.ini")" -eq 1 ] && \
   [ "$(grep -c '^tgSoftApMaxPeers=10$' "$TMP/out.ini")" -eq 1 ] && \
   ! grep -q 'gIgnoreCAC=0' "$TMP/out.ini" \
-  && pass "INI patcher handles CRLF, tabs, t-prefixed keys, RouterMax+discardDFS=0, and multi-END once" || fail "INI patcher"
+  && pass "INI patcher handles CRLF, inline digit comments, tabs, t-prefixed keys, RouterMax+discardDFS=0, and multi-END once" || fail "INI patcher"
 
 # 5) Pure-POSIX compute_rps_mask (zero awk, accurate on SM8550/SM8650/SM8750/Exynos2400)
 sed -n '/^compute_rps_mask()/,/^}/p' "$ROOT/service.sh" > "$TMP/rps_fn.sh"
@@ -108,7 +109,11 @@ done
 # 8) Key guards present
 grep -q 'acquire_lock' "$ROOT/service.sh" && pass "service mutex lock" || fail "mutex lock"
 grep -q 'kill -TERM -' "$ROOT/service.sh" && pass "service PGID kill" || fail "PGID kill"
+grep -q 'ensure_smart_qdisc_on_iface' "$ROOT/service.sh" && pass "service multi-kernel smart qdisc" || fail "smart qdisc"
+grep -q 'ORIG_CONNTRACK' "$ROOT/service.sh" && pass "service ORIG_CONNTRACK snapshot/restore" || fail "ORIG_CONNTRACK"
+grep -q 'wcnss_ini_ctx_skip' "$ROOT/post-fs-data.sh" && pass "post-fs-data SELinux apply_ctx mount gate" || fail "apply_ctx gate"
 grep -q 'ini.stock_sha256' "$ROOT/post-fs-data.sh" && pass "post-fs-data OTA INI refresh" || fail "OTA INI refresh"
+grep -q 'vendor_wcnss_service' "$ROOT/sepolicy.rule" && pass "sepolicy vendor_wcnss_service rule" || fail "sepolicy wcnss"
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

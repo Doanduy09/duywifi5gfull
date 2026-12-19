@@ -9,7 +9,9 @@ echo "=========================================="
 echo "   DuyWiFi5GFull - Live Apply & Status"
 echo "=========================================="
 
-sh "$MODDIR/service.sh" --apply
+if ! sh "$MODDIR/service.sh" --apply; then
+    echo "WARN     : service.sh --apply exited non-zero (check lock/module.log)"
+fi
 
 VER=$(grep -m1 '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
 DEV=$(getprop ro.product.model)
@@ -18,7 +20,9 @@ echo "Device   : $DEV ($CODE) | Module: $VER"
 
 MNTS=$(mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service' | wc -l)
 if [ -f "$MODDIR/system/product/overlay/DuySoftapOverlay/DuySoftapOverlay.apk" ]; then
-    MNTS=$((MNTS + 1))
+    if cmd overlay list --user 0 2>/dev/null | grep -q '\[x\][[:space:]]*com\.doanduy\.wifi\.softap\.overlay'; then
+        MNTS=$((MNTS + 1))
+    fi
 fi
 echo "Mounts   : $MNTS active"
 if [ -f "$MODDIR/files/hostapd" ]; then
@@ -68,8 +72,14 @@ if command -v tc >/dev/null 2>&1; then
         if [ -d "/sys/class/net/$qif" ]; then
             qraw=$(tc qdisc show dev "$qif" 2>/dev/null)
             qroot=$(printf '%s\n' "$qraw" | head -n 1 | awk '{print $2}')
-            if [ "$qroot" = "mq" ] && printf '%s\n' "$qraw" | grep -q 'qdisc fq '; then
-                qroot="mq+fq"
+            if [ "$qroot" = "mq" ]; then
+                if printf '%s\n' "$qraw" | grep -q 'qdisc fq '; then
+                    qroot="mq+fq"
+                elif printf '%s\n' "$qraw" | grep -q 'qdisc fq_codel '; then
+                    qroot="mq+fq_codel"
+                elif printf '%s\n' "$qraw" | grep -q 'qdisc pfifo_fast '; then
+                    qroot="mq+pfifo_fast"
+                fi
             fi
             [ -n "$qroot" ] && LIVE_QD=" ($qif:$qroot)" && break
         fi

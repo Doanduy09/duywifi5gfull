@@ -1,2 +1,4 @@
 allow init hal_wifi_hostapd_default process2 nosuid_transition
 allow hal_wifi_hostapd_default adb_data_file file { read open execute map getattr entrypoint }
+allow vendor_wcnss_service adb_data_file file { read open getattr }
+allow hal_wifi_default adb_data_file file { read open getattr }

@@ -18,6 +18,13 @@ echo "---- props / settings ----"
 echo "maxclient=$(getprop vendor.wifiap.maxclient) chip=$(settings get secure wifi_ap_chip_maxclient)"
 echo "psm=$(settings get global psm_5G_mode)"
 echo "tcp=$(cat /proc/sys/net/ipv4/tcp_congestion_control) qdisc=$(cat /proc/sys/net/core/default_qdisc)"
+echo "wlan0_rps=$(cat /sys/class/net/wlan0/queues/rx-0/rps_cpus 2>/dev/null) rfs=$(cat /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null)"
+echo "---- wlan0 qdisc ----"
+tc qdisc show dev wlan0 2>/dev/null | head -n 7 || true
+echo "---- overlay / ini context ----"
+cmd overlay list --user 0 2>/dev/null | grep -E 'softap|doanduy' || true
+INI_T=$(head -n 1 "$MOD/files/ini_target.txt" 2>/dev/null)
+[ -n "$INI_T" ] && ls -lZ "$INI_T" 2>/dev/null || true
 echo "---- logs ----"
 [ -f $MOD/mount_skip.log ] && cat $MOD/mount_skip.log || echo "mount_skip: empty"
 [ -f $MOD/module.log ] && tail -n 20 $MOD/module.log

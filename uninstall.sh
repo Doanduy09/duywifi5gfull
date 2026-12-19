@@ -74,13 +74,18 @@ for rps in \
 do
     [ -w "$rps" ] || continue
     key=${rps#/sys/class/net/}
-    key=${key%/queues/*}
+    key=${key%/rps_cpus}
     orig_v=""
-    [ -f "$ORIG_RPS_FILE" ] && orig_v=$(read_kv "$ORIG_RPS_FILE" "$key")
+    orig_fc=""
+    if [ -f "$ORIG_RPS_FILE" ]; then
+        orig_v=$(read_kv "$ORIG_RPS_FILE" "$key")
+        [ -z "$orig_v" ] && orig_v=$(read_kv "$ORIG_RPS_FILE" "${key%/queues/*}")
+        orig_fc=$(read_kv "$ORIG_RPS_FILE" "${key}:fc")
+    fi
     [ -z "$orig_v" ] && orig_v="00"
     echo "$orig_v" > "$rps" 2>/dev/null
     fc="${rps%rps_cpus}rps_flow_cnt"
-    [ -w "$fc" ] && echo "0" > "$fc" 2>/dev/null
+    [ -w "$fc" ] && echo "${orig_fc:-0}" > "$fc" 2>/dev/null
 done
 
 # 3. Restore Android Settings & Wi-Fi Country Code (boot-stage safe: defers if running pre-boot!)
