@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.8" ] && [ "$VCODE" = "178" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.9" ] && [ "$VCODE" = "179" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -253,5 +253,9 @@ RC_H=0; wait "$P_H" || RC_H=$?
   && pass "kernel flock admits 1 owner & TERM exits immediately with zero post-signal execution" || fail "flock/TERM overlap"
 "$TMP/flock_worker.sh" "$TMP/test.flock" "$TMP/flock_owners" && [ "$(grep -c '^ENTER_' "$TMP/flock_owners")" -eq 2 ] \
   && pass "post-TERM contender cleanly acquires kernel flock" || fail "post-TERM contender acquire"
+! grep -qE 'rm .*\duywifi5gfull\.(f)?lock' "$ROOT/service.sh" "$ROOT/uninstall.sh" \
+  && pass "LOCKFILE never unlinked in service.sh or uninstall.sh" || fail "lock path unlinked"
+grep -q 'service.sh" --watch .*</dev/null' "$ROOT/service.sh" \
+  && pass "watcher redirects stdin </dev/null so it never inherits FD 0 flock" || fail "watcher FD 0 inheritance"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }

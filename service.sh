@@ -681,7 +681,6 @@ stop_watcher() {
 # Kernel VFS advisory flock on FD 0: never manually unlocked before process exit; INT/TERM exit immediately so critical section can never overlap
 acquire_lock() {
     local tries=0
-    rm -rf /dev/.duywifi5gfull.lock 2>/dev/null
     command -v flock >/dev/null 2>&1 || return 1
     while ! flock -x -n 0 2>/dev/null; do
         tries=$((tries + 1))

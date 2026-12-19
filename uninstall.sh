@@ -18,8 +18,7 @@ if [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ] && command -v flock >/dev/null 2>&1; then
     DUYWIFI_LOCK_FD0=1 exec "$SH_BIN_U" "$0" "$@" <>"$LOCKFILE"
 fi
 
-# 1. Acquire canonical kernel VFS flock on FD 0 FIRST (never unlinked; kernel releases only on process exit)
-rm -rf /dev/.duywifi5gfull.lock 2>/dev/null
+# 1. Acquire canonical kernel VFS flock on FD 0 FIRST (LOCKFILE is NEVER unlinked anywhere; kernel releases only on process exit)
 command -v flock >/dev/null 2>&1 || exit 1
 u_tries=0
 while ! flock -x -n 0 2>/dev/null; do

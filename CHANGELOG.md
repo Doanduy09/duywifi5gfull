@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.7.9 (Zero Lock-Path Unlink Anywhere & Direct Uninstall Lock Smoke Test)
+- **Concurrency Clarity**: Removed obsolete legacy `/dev/.duywifi5gfull.lock` cleanup commands from `service.sh` and `uninstall.sh` so zero `rm` commands touch any lock path anywhere in the codebase (`LOCKFILE="/dev/.duywifi5gfull.flock"` is never unlinked), and added direct smoke assertion verifying zero lock-path unlinks and `--watch </dev/null` FD-0 isolation.
+
 ## v1.7.8 (PIDFILE-Less `/proc` Watcher Sweep & `ENOSPC`-Safe Qdisc Ledger Retention)
 - **Concurrency (Self-Published `--watch` PID + `/proc` Watcher Sweep)**: `--watch` immediately writes its own `$$` to `$PIDFILE` on entry, and both `stop_watcher` (`service.sh`) and `uninstall.sh` (while holding `flock`) sweep `/proc/[0-9]*/cmdline` for `service.sh --watch` in addition to `$PIDFILE`, guaranteeing zero surviving watcher even if the parent exited on `SIGTERM` before writing `$!`.
 - **I/O-Failure-Safe Qdisc Ledger (`.keep` Write Error Guard)**: `restore_qdisc_from_ledger` in both `service.sh` and `uninstall.sh` tracks `_any_unresolved` and `_keep_err` separately, refusing to delete or overwrite `.orig_qdisc_ledger` if any write to `.keep` fails (e.g. `ENOSPC`).
