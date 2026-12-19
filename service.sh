@@ -725,23 +725,31 @@ fi
 # Watcher sub-mode: ultra-low-CPU event-driven netlink monitor with generation-token, flock-serialized tuning & interruptible wait
 if [ "$1" = "--watch" ]; then
     LOOP_PID=""
+    _WSP=""
+    _CLEANED=0
     W_SELF="$$"
     SH_W=$(command -v sh 2>/dev/null)
     [ -z "$SH_W" ] && SH_W="/system/bin/sh"
     kill_children_of() {
         local _p="$1" _st _s _cp _rest
         [ -n "$_p" ] || return 0
-        pkill -P "$_p" 2>/dev/null
-        for _st in /proc/[0-9]*/stat; do
-            [ -r "$_st" ] || continue
-            _s=$(cat "$_st" 2>/dev/null) || continue
-            _cp=${_s%%" ("*}
-            _rest=${_s##*") "}
-            set -f; set -- $_rest; set +f
-            [ "$2" = "$_p" ] && [ "$_cp" != "$$" ] && kill -TERM "$_cp" 2>/dev/null
-        done
+        if command -v pkill >/dev/null 2>&1; then
+            pkill -P "$_p" 2>/dev/null
+        else
+            for _st in /proc/[0-9]*/stat; do
+                [ -r "$_st" ] || continue
+                IFS= read -r _s < "$_st" 2>/dev/null || [ -n "$_s" ] || continue
+                _cp=${_s%%" ("*}
+                _rest=${_s##*") "}
+                set -f; set -- $_rest; set +f
+                [ "$2" = "$_p" ] && [ "$_cp" != "$$" ] && kill -TERM "$_cp" 2>/dev/null
+            done
+        fi
     }
     cleanup_watch() {
+        [ "$_CLEANED" = "1" ] && return 0
+        _CLEANED=1
+        [ -n "$_WSP" ] && kill -TERM "$_WSP" 2>/dev/null
         [ -n "$LOOP_PID" ] && kill_children_of "$LOOP_PID"
         [ -n "$LOOP_PID" ] && kill -TERM "$LOOP_PID" 2>/dev/null
         kill_children_of "$$"
@@ -755,7 +763,10 @@ if [ "$1" = "--watch" ]; then
     WATCH_DELAY="${5:-20}"
     WATCH_TOKEN="$6"
     watch_still_valid() {
-        [ -n "$WATCH_TOKEN" ] && [ -r "$WATCH_GEN_FILE" ] && [ "$(cat "$WATCH_GEN_FILE" 2>/dev/null)" = "$WATCH_TOKEN" ]
+        local _gt=""
+        [ -n "$WATCH_TOKEN" ] && [ -r "$WATCH_GEN_FILE" ] || return 1
+        IFS= read -r _gt < "$WATCH_GEN_FILE" 2>/dev/null || [ -n "$_gt" ] || return 1
+        [ "$_gt" = "$WATCH_TOKEN" ]
     }
     acquire_watch_flock() {
         local wt=0
@@ -777,7 +788,15 @@ if [ "$1" = "--watch" ]; then
     [ -z "$MEM_KB" ] && MEM_KB=$(get_mem_kb)
     [ -z "$BAL_MASK" ] && BAL_MASK="06"
     [ -z "$PERF_MASK" ] && PERF_MASK="$BAL_MASK"
-    [ "$WATCH_DELAY" -gt 0 ] 2>/dev/null && sleep "$WATCH_DELAY"
+    _wd=0
+    while [ "$WATCH_DELAY" -gt 0 ] 2>/dev/null && [ "$_wd" -lt "$WATCH_DELAY" ]; do
+        watch_still_valid || exit 0
+        sleep 1 &
+        _WSP=$!
+        wait "$_WSP" 2>/dev/null
+        _WSP=""
+        _wd=$((_wd + 1))
+    done
     watch_still_valid || exit 0
     CUR_RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
     (
@@ -917,10 +936,30 @@ if [ "$1" = "--watch" ]; then
                 done
             ) &
             LOOP_PID=$!
+            while kill -0 "$LOOP_PID" 2>/dev/null; do
+                if ! watch_still_valid; then
+                    cleanup_watch
+                    wait "$LOOP_PID" 2>/dev/null
+                    LOOP_PID=""
+                    exit 0
+                fi
+                sleep 1 &
+                _WSP=$!
+                wait "$_WSP" 2>/dev/null
+                _WSP=""
+            done
             wait "$LOOP_PID" 2>/dev/null
             LOOP_PID=""
             watch_still_valid || break
-            sleep 5
+            _rs=0
+            while [ "$_rs" -lt 5 ]; do
+                watch_still_valid || exit 0
+                sleep 1 &
+                _WSP=$!
+                wait "$_WSP" 2>/dev/null
+                _WSP=""
+                _rs=$((_rs + 1))
+            done
         done
     fi
     exit 0

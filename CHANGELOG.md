@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.7.13 (Token-Only Silent-Monitor Teardown Supervision Loop & Zero-Fork Builtin `read` Token Check)
+- **Token-Only Silent-Monitor Teardown (`B1`)**: `--watch` supervises `LOOP_PID` (`ip monitor link | while ...`) in a 1s interruptible `while kill -0 "$LOOP_PID"` loop with zero-fork builtin `IFS= read -r _gt < "$WATCH_GEN_FILE"`, calling `cleanup_watch` and exiting in `<= 1s` even when `WATCH_GEN_FILE` changes while `ip monitor link` emits zero events and zero signals arrive.
+
 ## v1.7.12 (Zero-HereDoc In-Memory Qdisc/Ledger Parser & Interruptible Subshell `wait` Watcher Teardown)
 - **Zero Here-Documents (`<<EOF`) Anywhere in `service.sh` / `uninstall.sh`**: Replaced all `<<EOF` loops in `ensure_smart_qdisc_on_iface`, `restore_qdisc_from_ledger`, `WIFI_META`, and `uninstall.sh` with pure in-memory POSIX parameter expansion (`_rem="${data}\n"` with quoted `"|"`), eliminating Android `mksh` `$TMPDIR` temp-file here-doc setup failures so an unusable `TMPDIR` can never skip loop execution or delete `.orig_qdisc_ledger`.
 - **Immediate Quiet-Monitor Watcher Teardown (`B1`)**: Backgrounded `( SUB_PID=...; ip monitor link | while ... ) & LOOP_PID=$!; wait "$LOOP_PID"` so external `INT`/`TERM` interrupts `wait` immediately (never deferred by a quiet foreground pipeline on `mksh`), and internal generation invalidation (`stop_watch_loop`) directly kills `SUB_PID`'s children (`ip monitor link`) via `pkill -P` + `/proc/[0-9]*/stat` PPID scan before signaling `W_SELF`.

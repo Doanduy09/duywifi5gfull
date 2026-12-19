@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.12" ] && [ "$VCODE" = "182" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.13" ] && [ "$VCODE" = "183" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -352,5 +352,24 @@ IP_PID2=$(cat "$TMP/ip_silent.pid" 2>/dev/null || echo "")
 [ -n "$IP_PID2" ] && [ $((T_S1 - T_S0)) -le 2 ] && ! kill -0 "$IP_PID2" 2>/dev/null \
   && pass "external SIGTERM kills watcher + 100%-silent ip-monitor PID $IP_PID2 immediately ($((T_S1 - T_S0))s)" \
   || fail "external SIGTERM left silent ip-monitor alive or waited $((T_S1 - T_S0))s"
+
+# 10e) Token-only invalidation (NO link events AND NO external SIGTERM!) tears down watcher + 100%-silent 8s ip-monitor in <=2s!
+rm -f "$TMP/ip_silent.pid"
+echo "TOK_TOKONLY" > "$TMP/w_gen"
+PATH="$TMP/fakebin_ip:$PATH" /bin/sh "$TMP/svc_watch_test.sh" --watch 06 1e 8000000 0 TOK_TOKONLY </dev/null >/dev/null 2>&1 &
+P_WTOK=$!
+for _wi in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  [ -s "$TMP/ip_silent.pid" ] && break
+  sleep 0.1
+done
+T_T0=$(date +%s)
+echo "TOK_REPLACED" > "$TMP/w_gen"
+wait "$P_WTOK" || true
+T_T1=$(date +%s)
+sleep 0.1
+IP_PID3=$(cat "$TMP/ip_silent.pid" 2>/dev/null || echo "")
+[ -n "$IP_PID3" ] && [ $((T_T1 - T_T0)) -le 2 ] && ! kill -0 "$IP_PID3" 2>/dev/null \
+  && pass "token-only change (zero events, zero signals) kills watcher + 100%-silent ip-monitor PID $IP_PID3 in $((T_T1 - T_T0))s" \
+  || fail "token-only change left silent ip-monitor alive or waited $((T_T1 - T_T0))s"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }
