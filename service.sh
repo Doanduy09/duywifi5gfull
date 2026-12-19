@@ -180,12 +180,12 @@ read_orig_rps() {
 }
 
 # Topology-aware Smart Qdisc helper (FQ for BBR/BBRv3, fq_codel for CUBIC when compiled in kernel):
-# - NEVER flattens multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet) into single-queue!
+# - NEVER flattens or root-replaces multi-queue 'mq' (17-queue Wi-Fi WMM / 31-queue rmnet)!
 # - Strictly skips interfaces when 'clsact', 'ingress', 'noqueue' (ap_br_*), or any foreign shaper (cake/htb/tbf) is present.
-# - Replaces per-leaf 'parent M:N' on addressable 'mq' trees without touching already-upgraded leaves or 'root mq'.
+# - Replaces ONLY explicitly addressable per-leaf 'parent M:N' slots on 'mq' trees (implicit '0:' mq trees inherit early default_qdisc at boot without root recreation).
 ensure_smart_qdisc_on_iface() {
     local dev="$1" want_qd="${2:-fq}" qout ql qkw qkind qhandle qwhere qparent
-    local has_mq=0 need_root_mq=0
+    local has_mq=0
     case "$want_qd" in
         fq|fq_codel) ;;
         *) return 0 ;;
@@ -209,7 +209,7 @@ ensure_smart_qdisc_on_iface() {
     done <<EOF
 $qout
 EOF
-    # Pass 2: Per-leaf replacement on mq (or root replacement on single-queue stock interfaces)
+    # Pass 2: Per-leaf replacement on addressable mq leaves (or root replacement on single-queue stock interfaces)
     if [ "$has_mq" = "1" ]; then
         while IFS= read -r ql; do
             [ -z "$ql" ] && continue
@@ -222,16 +222,13 @@ EOF
             [ "$qkw" = "qdisc" ] && [ "$qwhere" = "parent" ] && [ -n "$qparent" ] || continue
             if [ "$qkind" = "pfifo_fast" ] || { [ "$want_qd" = "fq" ] && [ "$qkind" = "fq_codel" ]; }; then
                 case "$qparent" in
-                    :*) need_root_mq=1 ;;
+                    :*) ;;
                     *) tc qdisc replace dev "$dev" parent "$qparent" "$want_qd" >/dev/null 2>&1 ;;
                 esac
             fi
         done <<EOF
 $qout
 EOF
-        if [ "$need_root_mq" = "1" ]; then
-            tc qdisc replace dev "$dev" root handle 1: mq >/dev/null 2>&1
-        fi
     else
         case "$qout" in
             *"qdisc pfifo_fast "*)
@@ -242,6 +239,71 @@ EOF
                 ;;
         esac
     fi
+}
+
+restore_qdisc_on_iface() {
+    local dev="$1" orig_qd="$2" qout ql qkw qkind qhandle qwhere qparent has_mq=0
+    case "$orig_qd" in
+        pfifo_fast|fq_codel|fq) ;;
+        *) return 0 ;;
+    esac
+    command -v tc >/dev/null 2>&1 || return 0
+    [ -d "/sys/class/net/$dev" ] || return 0
+    qout=$(tc qdisc show dev "$dev" 2>/dev/null)
+    [ -z "$qout" ] && return 0
+    while IFS= read -r ql; do
+        [ -z "$ql" ] && continue
+        set -- $ql
+        qkw="$1"
+        qkind="$2"
+        [ "$qkw" = "qdisc" ] || continue
+        case "$qkind" in
+            mq) has_mq=1 ;;
+            pfifo_fast|fq|fq_codel) ;;
+            *) return 0 ;;
+        esac
+    done <<EOF
+$qout
+EOF
+    if [ "$has_mq" = "1" ]; then
+        while IFS= read -r ql; do
+            [ -z "$ql" ] && continue
+            set -- $ql
+            qkw="$1"
+            qkind="$2"
+            qhandle="$3"
+            qwhere="$4"
+            qparent="$5"
+            [ "$qkw" = "qdisc" ] && [ "$qwhere" = "parent" ] && [ -n "$qparent" ] || continue
+            if [ "$qkind" != "$orig_qd" ]; then
+                case "$qparent" in
+                    :*) ;;
+                    *) tc qdisc replace dev "$dev" parent "$qparent" "$orig_qd" >/dev/null 2>&1 ;;
+                esac
+            fi
+        done <<EOF
+$qout
+EOF
+    else
+        case "$qout" in
+            *"qdisc $orig_qd "*) ;;
+            *"qdisc fq "*|*"qdisc fq_codel "*|*"qdisc pfifo_fast "*)
+                tc qdisc replace dev "$dev" root "$orig_qd" >/dev/null 2>&1
+                ;;
+        esac
+    fi
+}
+
+restore_qdisc_on_ifaces() {
+    local orig_qd="$1" dev
+    [ -n "$orig_qd" ] || return 0
+    command -v tc >/dev/null 2>&1 || return 0
+    for dev in /sys/class/net/rmnet* /sys/class/net/v4-rmnet* /sys/class/net/ccmni* /sys/class/net/v4-ccmni* \
+               /sys/class/net/wlan* /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/rndis* \
+               /sys/class/net/ncm*; do
+        [ -d "$dev" ] || continue
+        restore_qdisc_on_iface "${dev#/sys/class/net/}" "$orig_qd"
+    done
 }
 
 ensure_fq_on_iface() {
@@ -505,6 +567,8 @@ restore_net_tuning() {
             v=$(read_orig "${pair%%:*}")
             [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
         done
+        v=$(read_orig ORIG_QDISC)
+        [ -n "$v" ] && restore_qdisc_on_ifaces "$v"
     fi
     if [ "$1" = "with_rps" ] || [ "$RPS_TUNE" = "0" ]; then
         v=$(read_orig ORIG_RFS_GLOBAL)
@@ -556,37 +620,40 @@ stop_watcher() {
     rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 }
 
+# Single-syscall atomic symlink mutex: symlink("$$", "$LOCKDIR") publishes owner PID atomically at lock creation
 acquire_lock() {
     local tries=0 holder
-    while ! mkdir "$LOCKDIR" 2>/dev/null; do
-        holder=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
+    while ! ln -s "$$" "$LOCKDIR" 2>/dev/null; do
+        if [ -L "$LOCKDIR" ]; then
+            holder=$(readlink "$LOCKDIR" 2>/dev/null | tr -dc '0-9')
+        elif [ -d "$LOCKDIR" ]; then
+            holder=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
+        else
+            holder=""
+        fi
         if [ -z "$holder" ] || [ ! -d "/proc/$holder" ]; then
             rm -rf "$LOCKDIR" 2>/dev/null
             continue
         fi
         tries=$((tries + 1))
         if [ "$tries" -ge 20 ]; then
-            # Never steal a lock from a still-running live PID
-            if [ -d "/proc/$holder" ]; then
-                return 1
-            fi
-            rm -rf "$LOCKDIR" 2>/dev/null
-            mkdir "$LOCKDIR" 2>/dev/null || return 1
-            break
+            return 1
         fi
         sleep 1
     done
-    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null
     return 0
 }
 
 release_lock() {
-    if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
-        rm -rf "$LOCKDIR" 2>/dev/null
+    if [ -L "$LOCKDIR" ] && [ "$(readlink "$LOCKDIR" 2>/dev/null)" = "$$" ]; then
+        rm -f "$LOCKDIR" 2>/dev/null
     fi
 }
 
 if [ "$1" = "--restore-net" ]; then
+    acquire_lock || exit 1
+    trap release_lock EXIT INT TERM
+    stop_watcher
     restore_net_tuning with_rps
     exit 0
 fi

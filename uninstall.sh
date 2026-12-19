@@ -27,26 +27,31 @@ if [ -f "$PIDFILE" ]; then
     fi
     rm -f "$PIDFILE" 2>/dev/null
 fi
-# Acquire canonical mutex lock (stopping any active service.sh holder first) before restoring state
+# Acquire canonical atomic symlink mutex lock (stopping any active service.sh/action.sh holder first); never proceed unlocked
 u_tries=0
-while ! mkdir "$LOCKDIR" 2>/dev/null; do
-    LHOLDER=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
+while ! ln -s "$$" "$LOCKDIR" 2>/dev/null; do
+    if [ -L "$LOCKDIR" ]; then
+        LHOLDER=$(readlink "$LOCKDIR" 2>/dev/null | tr -dc '0-9')
+    elif [ -d "$LOCKDIR" ]; then
+        LHOLDER=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc '0-9')
+    else
+        LHOLDER=""
+    fi
     if [ -z "$LHOLDER" ] || [ ! -d "/proc/$LHOLDER" ]; then
         rm -rf "$LOCKDIR" 2>/dev/null
         continue
     fi
-    if [ -r "/proc/$LHOLDER/cmdline" ] && grep -q "service.sh" "/proc/$LHOLDER/cmdline" 2>/dev/null; then
+    if [ -r "/proc/$LHOLDER/cmdline" ] && grep -qE "service\.sh|action\.sh" "/proc/$LHOLDER/cmdline" 2>/dev/null; then
         kill "$LHOLDER" 2>/dev/null
         [ "$u_tries" -ge 2 ] && kill -9 "$LHOLDER" 2>/dev/null
     fi
     u_tries=$((u_tries + 1))
-    [ "$u_tries" -ge 5 ] && break
+    if [ "$u_tries" -ge 15 ]; then
+        exit 1
+    fi
     sleep 1
 done
-if [ -d "$LOCKDIR" ] && [ ! -f "$LOCKDIR/pid" ]; then
-    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null
-fi
-trap 'if [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKDIR" 2>/dev/null; fi' EXIT INT TERM
+trap 'if [ -L "$LOCKDIR" ] && [ "$(readlink "$LOCKDIR" 2>/dev/null)" = "$$" ]; then rm -f "$LOCKDIR" 2>/dev/null; fi' EXIT INT TERM
 rm -f /dev/.duywifi5gfull_early_net 2>/dev/null
 
 # 2. Restore kernel TCP sysctls & true vendor RPS directly (works even if service.sh is absent)
@@ -79,6 +84,53 @@ if [ -f "$ORIG_FILE" ]; then
         v=$(read_kv "$ORIG_FILE" "${pair%%:*}")
         [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
     done
+    orig_qd=$(read_kv "$ORIG_FILE" "ORIG_QDISC")
+    if [ -n "$orig_qd" ] && command -v tc >/dev/null 2>&1; then
+        for _qdev in /sys/class/net/rmnet* /sys/class/net/v4-rmnet* /sys/class/net/ccmni* /sys/class/net/v4-ccmni* \
+                     /sys/class/net/wlan* /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/rndis* /sys/class/net/ncm*; do
+            [ -d "$_qdev" ] || continue
+            _ifn=${_qdev#/sys/class/net/}
+            _qout=$(tc qdisc show dev "$_ifn" 2>/dev/null)
+            [ -z "$_qout" ] && continue
+            _has_mq=0
+            _skip_if=0
+            while IFS= read -r _ql; do
+                [ -z "$_ql" ] && continue
+                set -- $_ql
+                [ "$1" = "qdisc" ] || continue
+                case "$2" in
+                    mq) _has_mq=1 ;;
+                    pfifo_fast|fq|fq_codel) ;;
+                    *) _skip_if=1; break ;;
+                esac
+            done <<EOF
+$_qout
+EOF
+            [ "$_skip_if" = "1" ] && continue
+            if [ "$_has_mq" = "1" ]; then
+                while IFS= read -r _ql; do
+                    [ -z "$_ql" ] && continue
+                    set -- $_ql
+                    [ "$1" = "qdisc" ] && [ "$4" = "parent" ] && [ -n "$5" ] || continue
+                    if [ "$2" != "$orig_qd" ]; then
+                        case "$5" in
+                            :*) ;;
+                            *) tc qdisc replace dev "$_ifn" parent "$5" "$orig_qd" >/dev/null 2>&1 ;;
+                        esac
+                    fi
+                done <<EOF
+$_qout
+EOF
+            else
+                case "$_qout" in
+                    *"qdisc $orig_qd "*) ;;
+                    *"qdisc fq "*|*"qdisc fq_codel "*|*"qdisc pfifo_fast "*)
+                        tc qdisc replace dev "$_ifn" root "$orig_qd" >/dev/null 2>&1
+                        ;;
+                esac
+            fi
+        done
+    fi
 fi
 
 for rps in \

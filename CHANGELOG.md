@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.5 (Round-4 Final Council Sign-Off: Single-Syscall Atomic Symlink Lock, Lock-Guarded `--restore-net`/Uninstall & Non-Destructive Live Qdisc Rollback)
+- **Concurrency (Single-Syscall Atomic Symlink Mutex `ln -s "$$" "$LOCKDIR"`)**: Replaced 2-step `mkdir` + `pid`-file locking across `service.sh` and `uninstall.sh` with atomic `symlink("$$", "$LOCKDIR")` creation so owner PID publication has zero race window; `service.sh --restore-net` now acquires `$LOCKDIR` and stops the watcher before restoring; `uninstall.sh` never breaks out to run unlocked if a live foreign holder owns `$LOCKDIR`.
+- **Traffic Control Preservation & Live Qdisc Rollback**: `ensure_smart_qdisc_on_iface` never root-replaces implicit `0:` `mq` trees (replaces only explicitly addressable `parent M:N` leaves or single-queue stock roots when no `clsact`/foreign shaper is attached), and `restore_net_tuning` / `uninstall.sh` now actively restore live modified qdisc trees back to `ORIG_QDISC`.
+
 ## v1.7.4 (Round-3 Final Council Sign-Off: Zero-`adb_data_file` Sepolicy, Per-Leaf `mq` & `clsact` Ownership Guard, Safe `AUTO`/CAC Defaults & Lock-Guarded Uninstall)
 - **Security (Zero `adb_data_file` Grants in `sepolicy.rule`)**: Removed `allow hal_wifi_hostapd_default adb_data_file ...` completely, leaving only the single surgical `allow init hal_wifi_hostapd_default process2 nosuid_transition` rule, because fail-closed `apply_ctx` guarantees `$MODDIR/files/hostapd` is labeled `u:object_r:hal_wifi_hostapd_default_exec:s0` prior to bind-mount.
 - **Universal Multi-Phone Safe Defaults (`WIFI_COUNTRY=AUTO`, `IGNORE_CAC=0`)**: Shipped compliant stock-country and stock-DFS-CAC defaults out-of-the-box so 2.4 GHz CH 12–13 and local regulatory domains work accurately across all phones worldwide, while preserving documented `US`/`DE` and `IGNORE_CAC=1` opt-in across OTA updates.

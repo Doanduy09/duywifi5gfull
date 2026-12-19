@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.4" ] && [ "$VCODE" = "174" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.5" ] && [ "$VCODE" = "175" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -119,7 +119,7 @@ grep -q 'cmd wifi start-scan' "$ROOT/service.sh" && pass "service screen-off Wi-
 grep -q 'DEFER_ORIG' "$ROOT/uninstall.sh" && pass "uninstall boot-safe defer" || fail "uninstall defer"
 
 # 9) Stubbed tc tests for ensure_smart_qdisc_on_iface (clsact skip, foreign shaper skip, mixed mq per-leaf)
-sed -n '/^ensure_smart_qdisc_on_iface()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
+sed -n '/^ensure_smart_qdisc_on_iface()/,/^}/p; /^restore_qdisc_on_iface()/,/^}/p' "$ROOT/service.sh" > "$TMP/qdisc_fn.sh"
 mkdir -p "$TMP/fakesys/wlan0" "$TMP/fakebin"
 sed "s|/sys/class/net/|$TMP/fakesys/|g" "$TMP/qdisc_fn.sh" > "$TMP/qdisc_fn_test.sh"
 cat > "$TMP/fakebin/tc" <<'EOF'
@@ -164,5 +164,37 @@ PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_mixed" TC_CALL_LOG="$TMP/tc_c
   sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
 [ "$(cat "$TMP/tc_calls_mixed")" = "qdisc replace dev wlan0 parent 1:2 fq" ] \
   && pass "stub tc: mixed mq replaces ONLY stock leaf parent 1:2" || fail "stub tc: mixed mq got $(cat "$TMP/tc_calls_mixed")"
+
+# 9d) implicit mq 0: (parent :1 pfifo_fast) -> MUST NOT root-replace mq
+: > "$TMP/tc_calls_imp"
+cat > "$TMP/tc_out_imp" <<'EOF'
+qdisc mq 0: root
+qdisc pfifo_fast 0: parent :1 bands 3 priomap 1 2 2 2
+EOF
+PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_imp" TC_CALL_LOG="$TMP/tc_calls_imp" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; ensure_smart_qdisc_on_iface wlan0 fq"
+[ ! -s "$TMP/tc_calls_imp" ] && pass "stub tc: implicit mq 0: never root-replaced" || fail "stub tc: implicit mq triggered $(cat "$TMP/tc_calls_imp")"
+
+# 9e) restore_qdisc_on_iface restores live single-queue fq -> pfifo_fast and explicit mq 1:1 fq -> pfifo_fast
+: > "$TMP/tc_calls_rest"
+cat > "$TMP/tc_out_rest" <<'EOF'
+qdisc fq 8002: root refcnt 2 limit 10000p
+EOF
+PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_rest" TC_CALL_LOG="$TMP/tc_calls_rest" \
+  sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_on_iface wlan0 pfifo_fast"
+[ "$(cat "$TMP/tc_calls_rest")" = "qdisc replace dev wlan0 root pfifo_fast" ] \
+  && pass "stub tc: restore_qdisc_on_iface restores live root qdisc" || fail "stub tc: restore root got $(cat "$TMP/tc_calls_rest")"
+
+# 10) Atomic symlink lock contention & stale-PID cleanup test
+sed -n '/^acquire_lock()/,/^}/p; /^release_lock()/,/^}/p' "$ROOT/service.sh" > "$TMP/lock_fn.sh"
+sh -c "
+  LOCKDIR='$TMP/test.lock'
+  . '$TMP/lock_fn.sh'
+  ln -s 99999999 \"\$LOCKDIR\"
+  acquire_lock || exit 1
+  [ \"\$(readlink \"\$LOCKDIR\")\" = \"\$\$ \" ] || [ \"\$(readlink \"\$LOCKDIR\")\" = \"\$\$\" ] || exit 2
+  release_lock
+  [ ! -L \"\$LOCKDIR\" ] || exit 3
+" && pass "atomic symlink lock cleans dead PID and releases cleanly" || fail "atomic symlink lock"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }
