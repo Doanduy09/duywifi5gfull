@@ -34,7 +34,7 @@ done
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# 2. Stop watcher process group AFTER holding the exclusive flock (no concurrent service.sh can respawn it!)
+# 2. Stop watcher process group AFTER holding the exclusive flock (sweeps both PIDFILE and /proc for PIDFILE-less watchers!)
 if [ -f "$PIDFILE" ]; then
     OLD_PID=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
     if [ -n "$OLD_PID" ] && [ -r "/proc/$OLD_PID/cmdline" ] && grep -q "service.sh" "/proc/$OLD_PID/cmdline" 2>/dev/null; then
@@ -50,6 +50,26 @@ if [ -f "$PIDFILE" ]; then
     fi
     rm -f "$PIDFILE" 2>/dev/null
 fi
+for _wp in /proc/[0-9]*/cmdline; do
+    [ -r "$_wp" ] || continue
+    _wcmd=$(tr '\0' ' ' < "$_wp" 2>/dev/null)
+    case "$_wcmd" in
+        *"duywifi5gfull/service.sh --watch"*|*"service.sh --watch"*)
+            OLD_PID=${_wp#/proc/}
+            OLD_PID=${OLD_PID%/cmdline}
+            [ "$OLD_PID" = "$$" ] && continue
+            pkill -P "$OLD_PID" 2>/dev/null
+            kill -TERM -"$OLD_PID" 2>/dev/null
+            kill "$OLD_PID" 2>/dev/null
+            if [ -d "/proc/$OLD_PID" ]; then
+                sleep 1
+                pkill -9 -P "$OLD_PID" 2>/dev/null
+                kill -9 -"$OLD_PID" 2>/dev/null
+                kill -9 "$OLD_PID" 2>/dev/null
+            fi
+            ;;
+    esac
+done
 rm -f /dev/.duywifi5gfull_early_net 2>/dev/null
 
 # 2. Restore kernel TCP sysctls & true vendor RPS directly (works even if service.sh is absent)
@@ -83,10 +103,11 @@ if [ -f "$ORIG_FILE" ]; then
         [ -n "$v" ] && [ -w "${pair#*:}" ] && echo "$v" > "${pair#*:}" 2>/dev/null
     done
 fi
-if [ -f "$ORIG_QDISC_LEDGER" ]; then
+if [ -f "$ORIG_QDISC_LEDGER" ] && command -v tc >/dev/null 2>&1; then
     _keepf="${ORIG_QDISC_LEDGER}.keep"
-    : > "$_keepf" 2>/dev/null
-    if command -v tc >/dev/null 2>&1; then
+    if : > "$_keepf" 2>/dev/null; then
+        _any_unres=0
+        _keep_err=0
         while IFS='|' read -r _ldev _lmode _lparent _lold; do
             [ -n "$_ldev" ] && [ -n "$_lold" ] || continue
             _restored=0
@@ -126,16 +147,19 @@ EOF
                 fi
             fi
             if [ "$_restored" != "1" ]; then
-                printf '%s|%s|%s|%s\n' "$_ldev" "$_lmode" "$_lparent" "$_lold" >> "$_keepf" 2>/dev/null
+                _any_unres=1
+                if ! printf '%s|%s|%s|%s\n' "$_ldev" "$_lmode" "$_lparent" "$_lold" >> "$_keepf" 2>/dev/null; then
+                    _keep_err=1
+                fi
             fi
         done < "$ORIG_QDISC_LEDGER"
-        if [ -s "$_keepf" ]; then
+        if [ "$_keep_err" = "1" ]; then
+            rm -f "$_keepf" 2>/dev/null
+        elif [ "$_any_unres" = "1" ]; then
             mv -f "$_keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
         else
             rm -f "$_keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
         fi
-    else
-        rm -f "$_keepf" 2>/dev/null
     fi
 fi
 

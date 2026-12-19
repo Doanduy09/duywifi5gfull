@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.8 (PIDFILE-Less `/proc` Watcher Sweep & `ENOSPC`-Safe Qdisc Ledger Retention)
+- **Concurrency (Self-Published `--watch` PID + `/proc` Watcher Sweep)**: `--watch` immediately writes its own `$$` to `$PIDFILE` on entry, and both `stop_watcher` (`service.sh`) and `uninstall.sh` (while holding `flock`) sweep `/proc/[0-9]*/cmdline` for `service.sh --watch` in addition to `$PIDFILE`, guaranteeing zero surviving watcher even if the parent exited on `SIGTERM` before writing `$!`.
+- **I/O-Failure-Safe Qdisc Ledger (`.keep` Write Error Guard)**: `restore_qdisc_from_ledger` in both `service.sh` and `uninstall.sh` tracks `_any_unresolved` and `_keep_err` separately, refusing to delete or overwrite `.orig_qdisc_ledger` if any write to `.keep` fails (e.g. `ENOSPC`).
+
 ## v1.7.7 (Unanimous Council Sign-Off: Exit-On-Signal `flock` Handoff, Post-Lock Watcher Stop & Write-Ahead Retained Qdisc Ledger)
 - **Concurrency (Zero Critical-Section Overlap on `INT`/`TERM` & Post-Lock Watcher Stop)**: Removed manual `flock -u` traps and changed `INT`/`TERM` traps to `exit 130`/`exit 143` so `service.sh` and `uninstall.sh` can never continue executing unlocked after receiving a signal; `uninstall.sh` now acquires the exclusive kernel `flock` **before** stopping the watcher process group so no concurrent `service.sh` can respawn a watcher during rollback.
 - **Write-Ahead & Failure-Retained Qdisc Ledger**: `ensure_smart_qdisc_on_iface` writes `.orig_qdisc_ledger` **before** executing `tc qdisc replace` (dropping the newly added entry only if `tc` failed and no prior entry existed), and `restore_qdisc_from_ledger` verifies topology (`_has_mq=0` for `root` entries, `_has_mq=1` + matching parent for `parent` entries) while retaining any failed/unrestored ledger entries in `.orig_qdisc_ledger` for retry.

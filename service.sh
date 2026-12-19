@@ -197,9 +197,14 @@ record_qdisc_ledger() {
 }
 
 drop_qdisc_ledger_prefix() {
-    local prefix="$1" tmpf="${ORIG_QDISC_LEDGER}.drop"
+    local prefix="$1" tmpf="${ORIG_QDISC_LEDGER}.drop" grc=0
     [ -n "$ORIG_QDISC_LEDGER" ] && [ -f "$ORIG_QDISC_LEDGER" ] || return 0
-    grep -vF "$prefix" "$ORIG_QDISC_LEDGER" > "$tmpf" 2>/dev/null || : > "$tmpf"
+    : > "$tmpf" 2>/dev/null || return 1
+    grep -vF "$prefix" "$ORIG_QDISC_LEDGER" > "$tmpf" 2>/dev/null || grc=$?
+    if [ "$grc" -gt 1 ]; then
+        rm -f "$tmpf" 2>/dev/null
+        return 1
+    fi
     if [ -s "$tmpf" ]; then
         mv -f "$tmpf" "$ORIG_QDISC_LEDGER" 2>/dev/null
     else
@@ -279,13 +284,11 @@ EOF
 
 restore_qdisc_from_ledger() {
     local l_dev l_mode l_parent l_old qout ql _skip _has_mq _root_k _cur_pk _restored keepf
+    local _any_unresolved=0 _keep_err=0
     [ -f "$ORIG_QDISC_LEDGER" ] || return 0
+    command -v tc >/dev/null 2>&1 || return 1
     keepf="${ORIG_QDISC_LEDGER}.keep"
-    : > "$keepf" 2>/dev/null
-    if ! command -v tc >/dev/null 2>&1; then
-        rm -f "$keepf" 2>/dev/null
-        return 1
-    fi
+    : > "$keepf" 2>/dev/null || return 1
     while IFS='|' read -r l_dev l_mode l_parent l_old; do
         [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
         _restored=0
@@ -325,11 +328,17 @@ EOF
             fi
         fi
         if [ "$_restored" != "1" ]; then
-            printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null
+            _any_unresolved=1
+            if ! printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null; then
+                _keep_err=1
+            fi
         fi
     done < "$ORIG_QDISC_LEDGER"
-    if [ -s "$keepf" ]; then
-        mv -f "$keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
+    if [ "$_keep_err" = "1" ]; then
+        rm -f "$keepf" 2>/dev/null
+        return 1
+    elif [ "$_any_unresolved" = "1" ]; then
+        mv -f "$keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null || return 1
     else
         rm -f "$keepf" "$ORIG_QDISC_LEDGER" 2>/dev/null
     fi
@@ -628,7 +637,7 @@ restore_net_tuning() {
 }
 
 stop_watcher() {
-    local old_pid
+    local old_pid p _cmd
     if [ -f "$PIDFILE" ]; then
         old_pid=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
         if [ -n "$old_pid" ] && [ -r "/proc/$old_pid/cmdline" ] && grep -q "service.sh" "/proc/$old_pid/cmdline" 2>/dev/null; then
@@ -645,6 +654,27 @@ stop_watcher() {
         fi
         rm -f "$PIDFILE" 2>/dev/null
     fi
+    # Sweep /proc directly for any PIDFILE-less watcher (e.g. if parent exited on SIGTERM before writing $!)
+    for p in /proc/[0-9]*/cmdline; do
+        [ -r "$p" ] || continue
+        _cmd=$(tr '\0' ' ' < "$p" 2>/dev/null)
+        case "$_cmd" in
+            *"duywifi5gfull/service.sh --watch"*|*"service.sh --watch"*)
+                old_pid=${p#/proc/}
+                old_pid=${old_pid%/cmdline}
+                [ "$old_pid" = "$$" ] && continue
+                pkill -P "$old_pid" 2>/dev/null
+                kill -TERM -"$old_pid" 2>/dev/null
+                kill "$old_pid" 2>/dev/null
+                if [ -d "/proc/$old_pid" ]; then
+                    sleep 1
+                    pkill -9 -P "$old_pid" 2>/dev/null
+                    kill -9 -"$old_pid" 2>/dev/null
+                    kill -9 "$old_pid" 2>/dev/null
+                fi
+                ;;
+        esac
+    done
     rm -f "$MODDIR/.netmon.pid" 2>/dev/null
 }
 
@@ -676,6 +706,7 @@ fi
 if [ "$1" = "--watch" ]; then
     trap '' HUP
     trap 'pkill -P $$ 2>/dev/null; exit 0' INT TERM
+    printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
     BAL_MASK="$2"
     PERF_MASK="$3"
     MEM_KB="$4"
