@@ -7,6 +7,7 @@ esac
 LOG="$MODDIR/module.log"
 PIDFILE="/dev/.duywifi5gfull_netmon.pid"
 LOCKFILE="/dev/.duywifi5gfull.flock"
+WATCH_GEN_FILE="/dev/.duywifi5gfull_watch.gen"
 CC_MARKER="/dev/.duywifi5gfull_cc_forced"
 ORIG_FILE="$MODDIR/.orig_settings"
 ORIG_RPS_FILE="$MODDIR/.orig_rps"
@@ -284,57 +285,63 @@ EOF
 
 restore_qdisc_from_ledger() {
     local l_dev l_mode l_parent l_old qout ql _skip _has_mq _root_k _cur_pk _restored keepf
-    local _any_unresolved=0 _keep_err=0
+    local _any_unresolved=0 _keep_err=0 _read_err=0
     [ -f "$ORIG_QDISC_LEDGER" ] || return 0
+    [ -r "$ORIG_QDISC_LEDGER" ] && cat "$ORIG_QDISC_LEDGER" >/dev/null 2>&1 || return 1
     command -v tc >/dev/null 2>&1 || return 1
     keepf="${ORIG_QDISC_LEDGER}.keep"
     : > "$keepf" 2>/dev/null || return 1
-    while IFS='|' read -r l_dev l_mode l_parent l_old; do
-        [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
-        _restored=0
-        if [ -d "/sys/class/net/$l_dev" ]; then
-            qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
-            if [ -n "$qout" ]; then
-                _skip=0
-                _has_mq=0
-                _root_k=""
-                _cur_pk=""
-                while IFS= read -r ql; do
-                    [ -z "$ql" ] && continue
-                    set -- $ql
-                    [ "$1" = "qdisc" ] || continue
-                    case "$2" in
-                        mq) _has_mq=1 ;;
-                        pfifo_fast|fq|fq_codel)
-                            [ "$4" = "root" ] && _root_k="$2"
-                            [ "$4" = "parent" ] && [ "$5" = "$l_parent" ] && _cur_pk="$2"
-                            ;;
-                        *) _skip=1; break ;;
-                    esac
-                done <<EOF
+    if ! {
+        while IFS='|' read -r l_dev l_mode l_parent l_old || [ -n "$l_dev" ]; do
+            [ -n "$l_dev" ] && [ -n "$l_old" ] || continue
+            _restored=0
+            if [ -d "/sys/class/net/$l_dev" ]; then
+                qout=$(tc qdisc show dev "$l_dev" 2>/dev/null)
+                if [ -n "$qout" ]; then
+                    _skip=0
+                    _has_mq=0
+                    _root_k=""
+                    _cur_pk=""
+                    while IFS= read -r ql; do
+                        [ -z "$ql" ] && continue
+                        set -- $ql
+                        [ "$1" = "qdisc" ] || continue
+                        case "$2" in
+                            mq) _has_mq=1 ;;
+                            pfifo_fast|fq|fq_codel)
+                                [ "$4" = "root" ] && _root_k="$2"
+                                [ "$4" = "parent" ] && [ "$5" = "$l_parent" ] && _cur_pk="$2"
+                                ;;
+                            *) _skip=1; break ;;
+                        esac
+                    done <<EOF
 $qout
 EOF
-                if [ "$_skip" = "0" ]; then
-                    if [ "$l_mode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
-                        if [ "$_root_k" = "$l_old" ] || tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1; then
-                            _restored=1
-                        fi
-                    elif [ "$l_mode" = "parent" ] && [ "$_has_mq" = "1" ] && [ -n "$l_parent" ] && [ -n "$_cur_pk" ]; then
-                        if [ "$_cur_pk" = "$l_old" ] || tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1; then
-                            _restored=1
+                    if [ "$_skip" = "0" ]; then
+                        if [ "$l_mode" = "root" ] && [ "$_has_mq" = "0" ] && [ -n "$_root_k" ]; then
+                            if [ "$_root_k" = "$l_old" ] || tc qdisc replace dev "$l_dev" root "$l_old" >/dev/null 2>&1; then
+                                _restored=1
+                            fi
+                        elif [ "$l_mode" = "parent" ] && [ "$_has_mq" = "1" ] && [ -n "$l_parent" ] && [ -n "$_cur_pk" ]; then
+                            if [ "$_cur_pk" = "$l_old" ] || tc qdisc replace dev "$l_dev" parent "$l_parent" "$l_old" >/dev/null 2>&1; then
+                                _restored=1
+                            fi
                         fi
                     fi
                 fi
             fi
-        fi
-        if [ "$_restored" != "1" ]; then
-            _any_unresolved=1
-            if ! printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null; then
-                _keep_err=1
+            if [ "$_restored" != "1" ]; then
+                _any_unresolved=1
+                if ! printf '%s|%s|%s|%s\n' "$l_dev" "$l_mode" "$l_parent" "$l_old" >> "$keepf" 2>/dev/null; then
+                    _keep_err=1
+                fi
             fi
-        fi
-    done < "$ORIG_QDISC_LEDGER"
-    if [ "$_keep_err" = "1" ]; then
+        done
+        true
+    } < "$ORIG_QDISC_LEDGER" 2>/dev/null; then
+        _read_err=1
+    fi
+    if [ "$_read_err" = "1" ] || [ "$_keep_err" = "1" ]; then
         rm -f "$keepf" 2>/dev/null
         return 1
     elif [ "$_any_unresolved" = "1" ]; then
@@ -638,6 +645,8 @@ restore_net_tuning() {
 
 stop_watcher() {
     local old_pid p _cmd
+    # Invalidate active watcher generation token FIRST under exclusive flock so even a pre-exec forked child exits immediately
+    rm -f "$WATCH_GEN_FILE" 2>/dev/null
     if [ -f "$PIDFILE" ]; then
         old_pid=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
         if [ -n "$old_pid" ] && [ -r "/proc/$old_pid/cmdline" ] && grep -q "service.sh" "/proc/$old_pid/cmdline" 2>/dev/null; then
@@ -701,27 +710,54 @@ if [ "$1" = "--restore-net" ]; then
     exit 0
 fi
 
-# Watcher sub-mode: ultra-low-CPU event-driven netlink monitor with adaptive auto-RPS gearshift
+# Watcher sub-mode: ultra-low-CPU event-driven netlink monitor with generation-token & flock-serialized tuning
 if [ "$1" = "--watch" ]; then
     trap '' HUP
     trap 'pkill -P $$ 2>/dev/null; exit 0' INT TERM
-    printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
     BAL_MASK="$2"
     PERF_MASK="$3"
     MEM_KB="$4"
     WATCH_DELAY="${5:-20}"
+    WATCH_TOKEN="$6"
+    watch_still_valid() {
+        [ -n "$WATCH_TOKEN" ] && [ -r "$WATCH_GEN_FILE" ] && [ "$(cat "$WATCH_GEN_FILE" 2>/dev/null)" = "$WATCH_TOKEN" ]
+    }
+    acquire_watch_flock() {
+        local wt=0
+        while ! flock -x -n 0 2>/dev/null; do
+            watch_still_valid || return 10
+            wt=$((wt + 1))
+            [ "$wt" -ge 5 ] && return 1
+            sleep 1
+        done
+        watch_still_valid || return 10
+        return 0
+    }
+    watch_still_valid || exit 0
+    (
+        acquire_watch_flock || exit $?
+        printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
+    ) <>"$LOCKFILE"
+    [ "$?" -eq 10 ] && exit 0
+    watch_still_valid || exit 0
     [ -z "$MEM_KB" ] && MEM_KB=$(get_mem_kb)
     [ -z "$BAL_MASK" ] && BAL_MASK="06"
     [ -z "$PERF_MASK" ] && PERF_MASK="$BAL_MASK"
     [ "$WATCH_DELAY" -gt 0 ] 2>/dev/null && sleep "$WATCH_DELAY"
+    watch_still_valid || exit 0
     CUR_RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
-    apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+    (
+        acquire_watch_flock || exit $?
+        apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+    ) <>"$LOCKFILE"
+    [ "$?" -eq 10 ] && exit 0
     WANT_CC=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
     if command -v ip >/dev/null 2>&1; then
-        while true; do
+        while watch_still_valid; do
             last_ts=0
             last_cell_cc_ts=0
             ip monitor link 2>/dev/null | while IFS= read -r line; do
+                watch_still_valid || exit 0
                 # Ignore link-layer detail lines; handle tether DOWN/Deleted only for auto-RPS downshift
                 case "$line" in
                     *"link/"*) continue ;;
@@ -737,7 +773,12 @@ if [ "$1" = "--watch" ]; then
                             *swlan*|*ap_br_*|*ap[0-9]*|*wlan[1-9]*|*rndis*|*ncm*)
                                 if ! is_tether_active; then
                                     CUR_RPS_MASK="$BAL_MASK"
-                                    apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                                    (
+                                        flock -x -n 0 2>/dev/null || exit 0
+                                        watch_still_valid || exit 10
+                                        apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                                    ) <>"$LOCKFILE"
+                                    [ "$?" -eq 10 ] && exit 0
                                 fi
                                 ;;
                         esac
@@ -761,16 +802,21 @@ if [ "$1" = "--watch" ]; then
                     tun*|ppp*) tag="vpn" ;;
                 esac
                 [ -z "$tag" ] && continue
-                # Fast-path per-interface tuning runs IMMEDIATELY on every link-up (never drops 2nd iface in <2s burst)
+                # Fast-path per-interface tuning runs IMMEDIATELY on every link-up under non-blocking flock + generation check
                 if [ "$tag" != "vpn" ]; then
-                    apply_rps_on_iface "$iface" "$CUR_RPS_MASK"
-                    if [ "$NET_TUNING" = "1" ]; then
-                        LIVE_DEF_QD=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
-                        if [ "$LIVE_DEF_QD" = "fq" ] || [ "$LIVE_DEF_QD" = "fq_codel" ]; then
-                            ensure_smart_qdisc_on_iface "$iface" "$LIVE_DEF_QD"
-                            [ "$tag" = "cell" ] && ensure_smart_qdisc_on_iface "rmnet_ipa0" "$LIVE_DEF_QD"
+                    (
+                        flock -x -n 0 2>/dev/null || exit 0
+                        watch_still_valid || exit 10
+                        apply_rps_on_iface "$iface" "$CUR_RPS_MASK"
+                        if [ "$NET_TUNING" = "1" ]; then
+                            LIVE_DEF_QD=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)
+                            if [ "$LIVE_DEF_QD" = "fq" ] || [ "$LIVE_DEF_QD" = "fq_codel" ]; then
+                                ensure_smart_qdisc_on_iface "$iface" "$LIVE_DEF_QD"
+                                [ "$tag" = "cell" ] && ensure_smart_qdisc_on_iface "rmnet_ipa0" "$LIVE_DEF_QD"
+                            fi
                         fi
-                    fi
+                    ) <>"$LOCKFILE"
+                    [ "$?" -eq 10 ] && exit 0
                 fi
                 now_ts=$(date +%s 2>/dev/null)
                 # Global 2s cooldown rate-limits cluster gearshift, sysctl drift checks & Wi-Fi Country Code IPC
@@ -779,12 +825,22 @@ if [ "$1" = "--watch" ]; then
                     NEW_RPS_MASK=$(select_active_rps_mask "$BAL_MASK" "$PERF_MASK")
                     if [ "$NEW_RPS_MASK" != "$CUR_RPS_MASK" ]; then
                         CUR_RPS_MASK="$NEW_RPS_MASK"
-                        apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                        (
+                            flock -x -n 0 2>/dev/null || exit 0
+                            watch_still_valid || exit 10
+                            apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                        ) <>"$LOCKFILE"
+                        [ "$?" -eq 10 ] && exit 0
                     elif [ "$NET_TUNING" = "1" ]; then
                         cur_cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
                         cur_ns=$(cat /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)
                         if [ -n "$WANT_CC" ] && { [ "$cur_cc" != "$WANT_CC" ] || [ "$cur_ns" != "131072" ]; }; then
-                            apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                            (
+                                flock -x -n 0 2>/dev/null || exit 0
+                                watch_still_valid || exit 10
+                                apply_net_tuning "$CUR_RPS_MASK" "$MEM_KB"
+                            ) <>"$LOCKFILE"
+                            [ "$?" -eq 10 ] && exit 0
                         fi
                     fi
                     # Re-enforce Country Code on STA/SoftAP up OR cellular reconnect (rate-limited 30s for cell)
@@ -800,18 +856,24 @@ if [ "$1" = "--watch" ]; then
                                 ;;
                         esac
                         if [ "$do_cc" = "1" ]; then
-                            cur_wcc=$(cmd wifi get-country-code 2>/dev/null)
-                            case "$cur_wcc" in
-                                *"= $WIFI_COUNTRY"*) ;;
-                                *)
-                                    cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
-                                    touch "$CC_MARKER" 2>/dev/null
-                                    ;;
-                            esac
+                            (
+                                flock -x -n 0 2>/dev/null || exit 0
+                                watch_still_valid || exit 10
+                                cur_wcc=$(cmd wifi get-country-code 2>/dev/null)
+                                case "$cur_wcc" in
+                                    *"= $WIFI_COUNTRY"*) ;;
+                                    *)
+                                        cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
+                                        touch "$CC_MARKER" 2>/dev/null
+                                        ;;
+                                esac
+                            ) <>"$LOCKFILE"
+                            [ "$?" -eq 10 ] && exit 0
                         fi
                     fi
                 fi
             done
+            watch_still_valid || break
             sleep 5
         done
     fi
@@ -1032,12 +1094,15 @@ WATCH_DELAY=20
 [ "$1" = "--apply" ] && WATCH_DELAY=0
 SH_BIN=$(command -v sh 2>/dev/null)
 [ -z "$SH_BIN" ] && SH_BIN="/system/bin/sh"
-if command -v setsid >/dev/null 2>&1; then
-    setsid "$SH_BIN" "$MODDIR/service.sh" --watch "$BAL_MASK" "$PERF_MASK" "$MEM_KB" "$WATCH_DELAY" </dev/null >/dev/null 2>&1 &
-else
-    "$SH_BIN" "$MODDIR/service.sh" --watch "$BAL_MASK" "$PERF_MASK" "$MEM_KB" "$WATCH_DELAY" </dev/null >/dev/null 2>&1 &
+WATCH_TOKEN="$$_$(date +%s 2>/dev/null)"
+if printf '%s\n' "$WATCH_TOKEN" > "$WATCH_GEN_FILE" 2>/dev/null; then
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$SH_BIN" "$MODDIR/service.sh" --watch "$BAL_MASK" "$PERF_MASK" "$MEM_KB" "$WATCH_DELAY" "$WATCH_TOKEN" </dev/null >/dev/null 2>&1 &
+    else
+        "$SH_BIN" "$MODDIR/service.sh" --watch "$BAL_MASK" "$PERF_MASK" "$MEM_KB" "$WATCH_DELAY" "$WATCH_TOKEN" </dev/null >/dev/null 2>&1 &
+    fi
+    echo "$!" > "$PIDFILE"
 fi
-echo "$!" > "$PIDFILE"
 
 ALLOWED_S0=$(cmd phone get-allowed-network-types-for-users -s 0 2>/dev/null)
 ALLOWED_S1=""

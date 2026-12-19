@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.10 (Watcher Generation-Token + `flock`-Serialized Watcher Actions & Input-Read-Failure Ledger Guard)
+- **Concurrency (Pre-Exec Watcher Escape Closed via `WATCH_GEN_FILE` Token + Per-Action `flock`)**: `service.sh` writes an authorization token to `/dev/.duywifi5gfull_watch.gen` under `flock` before launching `--watch`, while `stop_watcher` and `uninstall.sh` invalidate `/dev/.duywifi5gfull_watch.gen` first under `flock`; `--watch` acquires non-blocking `flock` and validates `WATCH_GEN_FILE == WATCH_TOKEN` before publishing `$PIDFILE` and before every tuning step, preventing even a pre-`exec` paused child from surviving cleanup or reapplying tuning.
+- **Ledger Read-Failure Guard (`_read_err`)**: Both `restore_qdisc_from_ledger` (`service.sh`) and `uninstall.sh` verify ledger readability and capture the compound `< "$ORIG_QDISC_LEDGER"` redirection exit status (`_read_err`), refusing to delete or overwrite `.orig_qdisc_ledger` if opening or reading the ledger fails.
+
 ## v1.7.9 (Zero Lock-Path Unlink Anywhere & Direct Uninstall Lock Smoke Test)
 - **Concurrency Clarity**: Removed obsolete legacy `/dev/.duywifi5gfull.lock` cleanup commands from `service.sh` and `uninstall.sh` so zero `rm` commands touch any lock path anywhere in the codebase (`LOCKFILE="/dev/.duywifi5gfull.flock"` is never unlinked), and added direct smoke assertion verifying zero lock-path unlinks and `--watch </dev/null` FD-0 isolation.
 

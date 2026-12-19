@@ -26,7 +26,7 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.9" ] && [ "$VCODE" = "179" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.10" ] && [ "$VCODE" = "180" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
 grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
@@ -217,6 +217,20 @@ ORIG_QDISC_LEDGER="$TMP/qdisc_fail.ledger" PATH="$TMP/fakebin_fail:$PATH" TC_STU
 [ -f "$TMP/qdisc_fail.ledger" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_fail.ledger" \
   && pass "stub tc: failed rollback retains ledger entry for retry" || fail "stub tc: failed rollback lost ledger"
 
+# 9g) unreadable ledger open/read failure MUST NOT delete original ledger
+echo "wlan0|parent|1:2|pfifo_fast" > "$TMP/qdisc_unread.ledger"
+chmod 000 "$TMP/qdisc_unread.ledger"
+if [ ! -r "$TMP/qdisc_unread.ledger" ]; then
+  ORIG_QDISC_LEDGER="$TMP/qdisc_unread.ledger" PATH="$TMP/fakebin:$PATH" TC_STUB_OUT="$TMP/tc_out_after" TC_CALL_LOG="$TMP/tc_calls_fail" \
+    sh -c ". '$TMP/qdisc_fn_test.sh'; restore_qdisc_from_ledger" || true
+  chmod 644 "$TMP/qdisc_unread.ledger"
+  [ -f "$TMP/qdisc_unread.ledger" ] && grep -qx 'wlan0|parent|1:2|pfifo_fast' "$TMP/qdisc_unread.ledger" \
+    && pass "stub tc: unreadable ledger failure preserves original ledger" || fail "stub tc: unreadable ledger deleted"
+else
+  chmod 644 "$TMP/qdisc_unread.ledger"
+  pass "stub tc: unreadable ledger check skipped (running as root)"
+fi
+
 # 10) Multi-contender + SIGTERM non-overlap handoff test (signaled holder NEVER executes post-signal actions!)
 cat > "$TMP/flock_worker.sh" <<'EOF'
 #!/bin/sh
@@ -257,5 +271,21 @@ RC_H=0; wait "$P_H" || RC_H=$?
   && pass "LOCKFILE never unlinked in service.sh or uninstall.sh" || fail "lock path unlinked"
 grep -q 'service.sh" --watch .*</dev/null' "$ROOT/service.sh" \
   && pass "watcher redirects stdin </dev/null so it never inherits FD 0 flock" || fail "watcher FD 0 inheritance"
+
+# 10b) Embryonic pre-exec watcher launch race: invalidated WATCH_GEN_FILE forces delayed --watch child to exit 0 with zero PIDFILE/tuning!
+sed "s|/dev/.duywifi5gfull_netmon.pid|$TMP/w_pid|g; s|/dev/.duywifi5gfull.flock|$TMP/w_flock|g; s|/dev/.duywifi5gfull_watch.gen|$TMP/w_gen|g" \
+  "$ROOT/service.sh" > "$TMP/svc_watch_test.sh"
+chmod +x "$TMP/svc_watch_test.sh"
+echo "TOK_OLD" > "$TMP/w_gen"
+(
+  sleep 0.5
+  exec /bin/sh "$TMP/svc_watch_test.sh" --watch 06 1e 8000000 0 TOK_OLD </dev/null >/dev/null 2>&1
+) &
+P_EMB=$!
+# Simulate uninstall acquiring flock & invalidating WATCH_GEN_FILE BEFORE embryonic child execs --watch
+rm -f "$TMP/w_gen" "$TMP/w_pid"
+wait "$P_EMB"
+[ ! -f "$TMP/w_pid" ] \
+  && pass "embryonic pre-exec watcher exits immediately when WATCH_GEN_FILE invalidated" || fail "embryonic watcher wrote PIDFILE"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }
