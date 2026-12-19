@@ -857,10 +857,13 @@ EOF
                     cmd wifi force-country-code enabled "$WIFI_COUNTRY" >/dev/null 2>&1
                     touch "$CC_MARKER" 2>/dev/null
                     cmd wifi set-wifi-enabled enabled >/dev/null 2>&1
+                    sleep 1
+                    cmd wifi start-scan >/dev/null 2>&1
                     j=0
                     while [ $j -lt 8 ]; do
                         sleep 2
                         cmd wifi status 2>/dev/null | grep -q 'Supplicant state: COMPLETED' && break
+                        [ "$j" = "2" ] && cmd wifi start-scan >/dev/null 2>&1
                         j=$((j + 1))
                     done
                 else

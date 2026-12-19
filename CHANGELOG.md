@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.7.2 (Screen-Off One UI 7 Wi-Fi Auto-Reconnect + `mksh` `MAX_ARG_STRLEN` + Multi-Phone Hardened Release)
+- **Critical (Screen-Off Wi-Fi Auto-Reconnect After Driver Country-Code Switch)**: Caught live on `Z Flip3` (`SM-F711B`, One UI 7.0) with screen locked/off: Samsung's `WifiConnectivityManager` defers PNO/auto-join scanning after `cmd wifi set-wifi-enabled enabled` while the screen is off. `service.sh` now triggers `cmd wifi start-scan` after re-enabling Wi-Fi so saved 5 GHz SSIDs reconnect within `< 4s` even when the screen is off at boot or in headless mode.
+
 ## v1.7.1 (One UI 7 `mksh` `MAX_ARG_STRLEN` Real-Hardware Fix + Multi-Phone Hardened Release)
 - **Critical (`dumpsys wifi` >128 KB `Argument list too long` Fix on Android `mksh`)**: Caught live on One UI 7 (`Z Flip5` & `Z Flip3`) after multi-hour uptime: Android's `/system/bin/sh` (`mksh`) executes external `/system/bin/printf`, causing `printf '%s\n' "$WIFI_DUMP"` to fail with `E2BIG` (`Argument list too long` > `131,072 bytes`), blanking out `mDriverCountryCode` and `mCurrentSoftApInfoMap` detection. `service.sh` now pipes `dumpsys wifi` directly through `grep -E` and parses via here-doc (`<<EOF`), completely immune to `MAX_ARG_STRLEN` regardless of uptime.
 
