@@ -2,7 +2,7 @@
 
 Samsung, OnePlus, Xiaomi & Android **Super 5G & Wi-Fi 160 MHz Router Root Module** (**KernelSU / KernelSU Next / APatch / Magisk**) tối ưu tối đa tốc độ phát Wi-Fi 6/6E **160 MHz (2401/2402 Mbps)**, **giữ sóng 5 GHz 160 MHz liên tục 24h ở chế độ Dual-Band Bridged**, **Hotspot 32 thiết bị (Additive RRO + HAL/prop)**, **5G NR + LTE-CA + Early BBRv3 + `mq`-safe FQ + UDP/QUIC/Hysteria2 Turbo + RFS + Adaptive Auto-RPS đa SoC**, hỗ trợ **cập nhật OTA trực tiếp qua `updateJson`**.
 
-## Tính năng chính (`v1.7.4` Multi-Phone & Multi-Kernel Router-Max)
+## Tính năng chính (`v1.7.15` Multi-Phone & Multi-Kernel Router-Max — [Tải bản mới nhất `/releases/latest`](https://github.com/Doanduy09/duywifi5gfull/releases/latest))
 
 1. **Mở rộng & Giữ ổn định Điểm phát Wi-Fi (Hotspot 32 thiết bị + Giữ 5 GHz 160 MHz 24h)**
    - **24h Dual-Band Bridged Keep-Alive (`86400000 ms`)**: Chống Android tự tắt băng tần 5 GHz 160 MHz (`wlan2`) sau 5 phút rảnh khi chạy chế độ phát song song `2.4 GHz + 5 GHz`.
