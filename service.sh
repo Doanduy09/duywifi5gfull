@@ -22,6 +22,14 @@ if [ "$1" != "--watch" ] && [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ] && command -v fl
     DUYWIFI_LOCK_FD0=1 exec "$SH_BIN_BOOT" "$0" "$@" <>"$LOCKFILE"
 fi
 
+# Isolate Android Binder CLIs from FD 0 ($LOCKFILE): system_server rejects root tmpfs flock FD 0 under SELinux (Failed transaction 2147483646)
+for _binder_cli in cmd settings dumpsys pm am svc wm content service; do
+    if command -v "$_binder_cli" >/dev/null 2>&1; then
+        eval "${_binder_cli}() { command ${_binder_cli} \"\$@\" </dev/null; }"
+    fi
+done
+unset _binder_cli
+
 read_cfg() {
     local key="$1" def="$2" val=""
     if [ -f "$MODDIR/config.conf" ]; then
@@ -31,10 +39,10 @@ read_cfg() {
     [ -n "$val" ] && echo "$val" || echo "$def"
 }
 
-WIFI_COUNTRY=$(read_cfg WIFI_COUNTRY AUTO | tr 'a-z' 'A-Z')
+WIFI_COUNTRY=$(read_cfg WIFI_COUNTRY US | tr 'a-z' 'A-Z')
 case "$WIFI_COUNTRY" in
     AUTO|[A-Z][A-Z]) ;;
-    *) WIFI_COUNTRY="AUTO" ;;
+    *) WIFI_COUNTRY="US" ;;
 esac
 FULL_5G_NO_PSM=$(read_cfg FULL_5G_NO_PSM 1)
 NET_TUNING=$(read_cfg NET_TUNING 1)

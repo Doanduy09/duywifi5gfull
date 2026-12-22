@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7.16 (Real-Hardware Critical Fix: Android Binder FD-0 `flock` Isolation & `b5q` 5 GHz 160 MHz Hotspot Auto-Off Fix)
+- **Critical (Android Binder SELinux `Failed transaction (2147483646)` Fix across `service.sh` & `uninstall.sh`)**: Caught live on Galaxy Z Flip5 (`SM-F731B`, Android 15 One UI 7): binding FD 0 (`stdin`) to `/dev/.duywifi5gfull.flock` caused every Android Binder CLI (`cmd`, `settings`, `dumpsys`, `pm`, `am`, `svc`, `wm`, `content`, `service`) to forward the root tmpfs flock FD over Binder IPC to `system_server`, which SELinux rejected with `Failed transaction (2147483646)` (silently breaking `WIFI_COUNTRY`, `wifi_ap_chip_maxclient=32`, `psm_5G_mode`, overlay enable, and uninstall rollback since `v1.7.6`). Both `service.sh` and `uninstall.sh` now wrap all Android Binder CLIs with `</dev/null` while preserving the parent shell's exclusive kernel `flock` on FD 0.
+- **Critical (`b5q` 5 GHz Hotspot Instant Auto-Off & 60s CAC Fix)**: Restored `WIFI_COUNTRY=US` and `IGNORE_CAC=1` defaults in `config.conf` so 5 GHz CH 36 160 MHz (2402 Mbps) Hotspot broadcasts immediately (`AP-ENABLED`) instead of failing under `VN` regdom (`nl80211: (extension) channel is disabled`) or stalling 60s in `DFS-CAC-START`; added `hostapd_skip_auto_cc` safety gate in `post-fs-data.sh` so `b5q` falls back cleanly to stock `hostapd` whenever a user explicitly sets `WIFI_COUNTRY=AUTO`.
+
 ## v1.7.15 (Raw Binary Byte-Exact `cmp -s` `WATCH_GEN_FILE` Validation Rejecting Embedded NUL Bytes)
 - **Binary Byte-Exact Token Check (`B1`)**: `watch_still_valid` uses `printf '%s\n' "$WATCH_TOKEN" | cmp -s - "$WATCH_GEN_FILE"` (raw C byte-for-byte comparison, zero command-substitution NUL-byte stripping), rejecting embedded NUL bytes (`TOK\x00\n`), multi-line appends, blank lines, and truncated writes.
 

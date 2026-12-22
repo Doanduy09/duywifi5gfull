@@ -205,7 +205,7 @@ fi
 if [ -f "$MODDIR/files/WCNSS_qcom_cfg.ini" ] && [ -f "$MODDIR/files/ini_target.txt" ]; then
     INI_TARGET=$(head -n 1 "$MODDIR/files/ini_target.txt")
     if [ -n "$INI_TARGET" ] && [ -f "$INI_TARGET" ] && ! is_mounted "$INI_TARGET"; then
-        CFG_CAC=$(read_cfg IGNORE_CAC 0)
+        CFG_CAC=$(read_cfg IGNORE_CAC 1)
         [ "$CFG_CAC" = "1" ] || CFG_CAC=0
         CFG_RMAX=$(read_cfg ROUTER_MAX 1)
         [ "$CFG_RMAX" != "0" ] && CFG_RMAX=1
@@ -257,8 +257,13 @@ is_b5q_semwifi_stock() {
 }
 
 # 2. Boot-time stock SHA256 guard for b5q hostapd (stamp preferred; stock allowlist fallback)
+# Gate on WIFI_COUNTRY != AUTO: b5q 160 MHz CH 36 patch fails under restrictive regdoms (e.g. VN)
+# with "nl80211: kernel reports: (extension) channel is disabled" when country is left AUTO.
+CFG_CC=$(read_cfg WIFI_COUNTRY US | tr 'a-z' 'A-Z')
 if [ "$DEV" = "b5q" ] && [ -f "$MODDIR/files/hostapd" ] && [ -f /vendor/bin/hw/hostapd ]; then
-    if ! is_mounted /vendor/bin/hw/hostapd; then
+    if [ "$CFG_CC" = "AUTO" ]; then
+        echo "hostapd_skip_auto_cc" >> "$MODDIR/mount_skip.log" 2>/dev/null
+    elif ! is_mounted /vendor/bin/hw/hostapd; then
         STOCK_H=$(file_sha256 /vendor/bin/hw/hostapd)
         EXPECT_H=$(head -n 1 "$MODDIR/files/hostapd.stock_sha256" 2>/dev/null)
         HOSTAPD_OK=0

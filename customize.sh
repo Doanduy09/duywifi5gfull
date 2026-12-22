@@ -37,7 +37,7 @@ read_install_cfg() {
 }
 
 patch_wcnss_ini() {
-    local src="$1" dst="$2" ignore_cac="${3:-0}" router_max="${4:-1}"
+    local src="$1" dst="$2" ignore_cac="${3:-1}" router_max="${4:-1}"
     local cur_w target_w cur_p target_p cur_med tune_bus=1 cac_val=0 rmax_val=1 k
     cp -f "$src" "$dst" || return 1
     sed -i 's/\r$//' "$dst"
@@ -137,7 +137,7 @@ patch_wcnss_ini() {
     return 0
 }
 
-IGNORE_CAC=$(read_install_cfg IGNORE_CAC 0)
+IGNORE_CAC=$(read_install_cfg IGNORE_CAC 1)
 ROUTER_MAX=$(read_install_cfg ROUTER_MAX 1)
 
 # 1. Dynamic Qualcomm WCNSS_qcom_cfg.ini tuning (Samsung Flip3/4/5/S23/S24/S25/Fold, OnePlus, Xiaomi)

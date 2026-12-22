@@ -19,6 +19,14 @@ if [ "${DUYWIFI_LOCK_FD0:-0}" != "1" ] && command -v flock >/dev/null 2>&1; then
     DUYWIFI_LOCK_FD0=1 exec "$SH_BIN_U" "$0" "$@" <>"$LOCKFILE"
 fi
 
+# Isolate Android Binder CLIs from FD 0 ($LOCKFILE): system_server rejects root tmpfs flock FD 0 under SELinux (Failed transaction 2147483646)
+for _binder_cli in cmd settings dumpsys pm am svc wm content service; do
+    if command -v "$_binder_cli" >/dev/null 2>&1; then
+        eval "${_binder_cli}() { command ${_binder_cli} \"\$@\" </dev/null; }"
+    fi
+done
+unset _binder_cli
+
 # 1. Acquire canonical kernel VFS flock on FD 0 FIRST (LOCKFILE is NEVER unlinked anywhere; kernel releases only on process exit)
 command -v flock >/dev/null 2>&1 || exit 1
 u_tries=0

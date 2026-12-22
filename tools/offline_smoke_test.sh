@@ -26,11 +26,11 @@ grep -q 'config_wifiSofapClientForceDisconnectSupported">true' "$ROOT/overlay-sr
 # 2) Module metadata & config parity
 VER=$(grep -m1 '^version=' "$ROOT/module.prop" | cut -d= -f2)
 VCODE=$(grep -m1 '^versionCode=' "$ROOT/module.prop" | cut -d= -f2)
-[ "$VER" = "v1.7.15" ] && [ "$VCODE" = "185" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
+[ "$VER" = "v1.7.16" ] && [ "$VCODE" = "186" ] && pass "module.prop $VER ($VCODE)" || fail "module.prop mismatch ($VER/$VCODE)"
 grep -q "\"version\": \"$VER\"" "$ROOT/update.json" && grep -q "\"versionCode\": $VCODE" "$ROOT/update.json" \
   && pass "update.json matches $VER ($VCODE)" || fail "update.json mismatch"
-grep -q '^WIFI_COUNTRY=AUTO$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=AUTO" || fail "WIFI_COUNTRY"
-grep -q '^IGNORE_CAC=0$' "$ROOT/config.conf" && pass "default IGNORE_CAC=0" || fail "IGNORE_CAC"
+grep -q '^WIFI_COUNTRY=US$' "$ROOT/config.conf" && pass "default WIFI_COUNTRY=US" || fail "WIFI_COUNTRY"
+grep -q '^IGNORE_CAC=1$' "$ROOT/config.conf" && pass "default IGNORE_CAC=1" || fail "IGNORE_CAC"
 grep -q '^RPS_PROFILE=auto$' "$ROOT/config.conf" && pass "default RPS_PROFILE=auto" || fail "RPS_PROFILE"
 grep -q '^ROUTER_MAX=1$' "$ROOT/config.conf" && pass "default ROUTER_MAX=1" || fail "ROUTER_MAX"
 grep -q 'config_wifiFrameworkSoftApShutDownIdleInstanceInBridgedModeTimeoutMillisecond">86400000' "$ROOT/overlay-src/res/values/integers.xml" \
@@ -93,7 +93,7 @@ ZIP="$ROOT/dist/duywifi5gfull.zip"
 if [ -f "$ZIP" ]; then
   unzip -l "$ZIP" | grep -q 'common/SoftapOverlay.apk' && pass "zip has SoftapOverlay.apk" || fail "zip SoftapOverlay"
   unzip -l "$ZIP" | grep -q 'common/DuySoftapOverlay.apk' && pass "zip has DuySoftapOverlay.apk" || fail "zip DuySoftapOverlay"
-  unzip -p "$ZIP" config.conf | grep -q '^WIFI_COUNTRY=AUTO$' && pass "zip config AUTO" || fail "zip config"
+  unzip -p "$ZIP" config.conf | grep -q '^WIFI_COUNTRY=US$' && pass "zip config US" || fail "zip config"
   unzip -p "$ZIP" module.prop | grep -q "^version=${VER}$" && pass "zip version $VER" || fail "zip version"
   ! unzip -l "$ZIP" | grep -q '\.idsig' && pass "zip has no idsig" || fail "zip idsig"
 else
@@ -402,5 +402,49 @@ esac
 [ -n "$IP_PID4" ] && [ "$T_NUL_OK" = "1" ] && ! kill -0 "$IP_PID4" 2>/dev/null \
   && pass "embedded NUL-byte token mutation (zero events, zero signals) kills watcher + silent ip-monitor PID $IP_PID4 in $T_NDESC" \
   || fail "embedded NUL-byte token mutation left silent ip-monitor alive or waited $T_NDESC"
+
+# 10g) Android Binder CLI FD-0 flock isolation: cmd/settings/dumpsys receive /dev/null on FD 0 while parent keeps exclusive flock!
+mkdir -p "$TMP/fakebin_binder"
+for _bc in cmd settings dumpsys; do
+  cat > "$TMP/fakebin_binder/$_bc" <<'EOF'
+#!/bin/sh
+fd0=$(readlink /proc/$$/fd/0 2>/dev/null || echo "")
+if [ "$fd0" != "/dev/null" ]; then
+  echo "cmd: Failure calling service: Failed transaction (2147483646) fd0=$fd0" >&2
+  exit 1
+fi
+echo "OK:$0:$*"
+EOF
+  chmod +x "$TMP/fakebin_binder/$_bc"
+done
+for _sf in service.sh uninstall.sh; do
+  sed -n '/^for _binder_cli in /,/^unset _binder_cli$/p' "$ROOT/$_sf" > "$TMP/binder_wrap_$_sf"
+  [ -s "$TMP/binder_wrap_$_sf" ] || { fail "$_sf missing Binder FD-0 wrapper"; continue; }
+  cat > "$TMP/binder_worker.sh" <<'EOF'
+#!/bin/sh
+LF="$1"; WF="$2"
+if [ "${_T_FD0:-0}" != "1" ]; then
+  _T_FD0=1 exec /bin/sh "$0" "$LF" "$WF" <>"$LF"
+fi
+flock -x -n 0 || exit 11
+. "$WF"
+cmd wifi get-country-code >/dev/null || exit 12
+settings get global psm_5G_mode >/dev/null || exit 13
+dumpsys wifi >/dev/null || exit 14
+if flock -x -n "$LF" true 2>/dev/null; then
+  exit 15
+fi
+exit 0
+EOF
+  chmod +x "$TMP/binder_worker.sh"
+  PATH="$TMP/fakebin_binder:$PATH" "$TMP/binder_worker.sh" "$TMP/binder_$_sf.flock" "$TMP/binder_wrap_$_sf" \
+    && pass "$_sf isolates Binder CLIs from FD 0 flock while retaining exclusive lock" \
+    || fail "$_sf Binder FD-0 isolation failed"
+done
+
+# 10h) b5q hostapd auto-country safety gate present in post-fs-data.sh
+grep -q 'hostapd_skip_auto_cc' "$ROOT/post-fs-data.sh" \
+  && pass "post-fs-data gates b5q 160MHz hostapd when WIFI_COUNTRY=AUTO" \
+  || fail "post-fs-data missing hostapd_skip_auto_cc gate"
 
 [ "$FAIL" = "0" ] && echo "ALL_SMOKE_OK" || { echo "SMOKE_FAILED"; exit 1; }
