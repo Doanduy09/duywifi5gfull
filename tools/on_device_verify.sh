@@ -6,6 +6,16 @@ echo "device=$(getprop ro.product.model) $(getprop ro.product.device) sdk=$(getp
 echo "module=$(grep -m1 ^version= $MOD/module.prop 2>/dev/null)"
 echo "cfg_cc=$(grep -m1 '^[[:space:]]*WIFI_COUNTRY=' $MOD/config.conf 2>/dev/null)"
 echo "wifi_cc=$(cmd wifi get-country-code 2>/dev/null)"
+echo "---- active SoftAP channels ----"
+iw dev 2>/dev/null | awk '
+  $1 == "Interface" { iface = $2; ap = 0 }
+  $1 == "type" { ap = ($2 == "AP") }
+  ap && $1 == "channel" {
+    print iface, $0
+    found = 1
+  }
+  END { if (!found) print "SoftAP channel unavailable (AP inactive or iw data missing)" }
+'
 echo "driver_cc=$(dumpsys wifi 2>/dev/null | grep -m1 mDriverCountryCode)"
 echo "---- mounts ----"
 mount | grep -E 'WCNSS_qcom_cfg|/vendor/bin/hw/hostapd|SoftapOverlay|semwifi-service' || echo "(none)"
