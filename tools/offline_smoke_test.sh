@@ -442,6 +442,29 @@ EOF
     || fail "$_sf Binder FD-0 isolation failed"
 done
 
+# Exercise the device parser without invoking other Android diagnostics.
+sed -n '/^iw dev .*| awk /,/^\x27$/p' "$ROOT/tools/on_device_verify.sh" > "$TMP/iw-parser.sh"
+iw() { printf '%s\n' "$IW_DATA"; }
+IW_DATA='Interface wlan0
+ type managed
+ channel 1
+Interface ap0
+ type AP
+ channel 36 (5180 MHz), width: 80 MHz
+Interface wlan1
+ type managed
+ channel 11'
+parsed=$( . "$TMP/iw-parser.sh" )
+[[ "$parsed" == "ap0  channel 36 (5180 MHz), width: 80 MHz" ]] \
+  && pass "iw AP channel only" || fail "iw AP channel only"
+IW_DATA='Interface wlan0
+ type managed
+ channel 1'
+parsed=$( . "$TMP/iw-parser.sh" )
+[[ "$parsed" == "SoftAP channel unavailable (AP inactive or iw data missing)" ]] \
+  && pass "iw inactive AP" || fail "iw inactive AP"
+unset -f iw
+
 # 10h) b5q hostapd auto-country safety gate present in post-fs-data.sh
 grep -q 'hostapd_skip_auto_cc' "$ROOT/post-fs-data.sh" \
   && pass "post-fs-data gates b5q 160MHz hostapd when WIFI_COUNTRY=AUTO" \
